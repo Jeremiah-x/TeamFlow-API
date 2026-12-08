@@ -1,0 +1,102 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log"
+	"net/http"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+
+	"github.com/jeremiah-x2/teamflow-api/internal/config"
+	"github.com/jeremiah-x2/teamflow-api/internal/database"
+	"github.com/jeremiah-x2/teamflow-api/internal/server"
+)
+
+func main() {
+	if err := run(); err != nil {
+		log.Printf("TeamFlow API stopped with error: %v", err)
+		os.Exit(1)
+	}
+}
+
+func run() error {
+	cfg, err := config.Load()
+	if err != nil {
+		return fmt.Errorf("failed to load configuration %w", err)
+	}
+	ctx, stop := signal.NotifyContext(
+		context.Background(),
+		os.Interrupt,
+		syscall.SIGTERM,
+	)
+	defer stop()
+
+	pool, err := database.NewPostgresPool(ctx, cfg.DatabaseURL)
+
+	if err != nil {
+		return fmt.Errorf("error connecting to database: %w", err)
+	}
+	defer pool.Close()
+
+	router := server.NewRouter(pool)
+	addr := ":" + cfg.Port
+
+	srv := &http.Server{
+		Addr:              addr,
+		Handler:           router,
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       15 * time.Second,
+		WriteTimeout:      30 * time.Second,
+		IdleTimeout:       60 * time.Second,
+	}
+
+	serverErr := make(chan error, 1)
+
+	go func() {
+		log.Printf("TeamFlow API running in %s mode on %s", cfg.AppEnv, addr)
+
+		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			serverErr <- err
+		}
+	}()
+
+	var runErr error
+
+	select {
+	case <-ctx.Done():
+		log.Println("Shutdown signal received")
+	case err := <-serverErr:
+		runErr = fmt.Errorf("HTTP server failed: %w", err)
+	}
+
+	shutdownCtx, cancel := context.WithTimeout(
+		context.Background(),
+		10*time.Second,
+	)
+
+	defer cancel()
+
+	if err := srv.Shutdown(shutdownCtx); err != nil {
+		runErr = errors.Join(
+			runErr,
+			fmt.Errorf("graceful shutdown failed: %w", err),
+		)
+		log.Printf("Graceful shutdown failed: %v", err)
+
+		if closeErr := srv.Close(); closeErr != nil {
+			runErr = errors.Join(
+				runErr,
+				fmt.Errorf("Forced server close failed: %w", closeErr),
+			)
+		}
+	}
+
+	log.Println("TeamFlow API stopped")
+
+	return runErr
+
+}
