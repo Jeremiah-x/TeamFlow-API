@@ -1,12 +1,15 @@
 package handler
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"log"
 	"net/http"
 	"time"
 
+	"github.com/jeremiah-x2/teamflow-api/internal/middleware"
+	"github.com/jeremiah-x2/teamflow-api/internal/repository"
 	"github.com/jeremiah-x2/teamflow-api/internal/service"
 )
 
@@ -23,11 +26,15 @@ type RegisterResponse struct {
 	CreatedAt time.Time `json:"created_at"`
 }
 
-type AuthHandler struct {
-	userService *service.UserService
+type UserService interface {
+	RegisterUser(ctx context.Context, email, password, fullName string) (*repository.User, error)
 }
 
-func NewAuthHandler(userService *service.UserService) *AuthHandler {
+type AuthHandler struct {
+	userService UserService
+}
+
+func NewAuthHandler(userService UserService) *AuthHandler {
 	return &AuthHandler{
 		userService: userService,
 	}
@@ -79,6 +86,20 @@ func (h *AuthHandler) Register(w http.ResponseWriter, r *http.Request) {
 
 	w.WriteHeader(http.StatusCreated)
 	if err := json.NewEncoder(w).Encode(userResp); err != nil {
+		log.Println(err)
+	}
+}
+
+func (h *AuthHandler) Profile(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json")
+	userID, ok := middleware.GetUserID(r.Context())
+
+	if !ok || userID == "" {
+		http.Error(w, "Unauthorized", http.StatusUnauthorized)
+		return
+	}
+
+	if err := json.NewEncoder(w).Encode(map[string]string{"user_id": userID}); err != nil {
 		log.Println(err)
 	}
 }

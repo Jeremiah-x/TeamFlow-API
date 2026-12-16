@@ -31,3 +31,26 @@ func (r *UserRepository) CreateUser(ctx context.Context, user User) (*User, erro
 
 	return &user, nil
 }
+
+func (r *UserRepository) GetUserByEmail(ctx context.Context, email string) (*User, error) {
+	var user User
+
+	query := `
+	SELECT id, email, full_name, password_hash, created_at, updated_at FROM users WHERE email = $1
+	`
+
+	err := r.pool.QueryRow(ctx, query, email).Scan(
+		&user.ID,
+		&user.Email,
+		&user.FullName,
+		&user.PasswordHash,
+		&user.CreatedAt,
+		&user.UpdatedAt,
+	)
+
+	if err != nil {
+		return nil, fmt.Errorf("get user by email: %w", err)
+	}
+
+	return &user, nil
+}

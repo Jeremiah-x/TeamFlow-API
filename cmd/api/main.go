@@ -13,7 +13,10 @@ import (
 
 	"github.com/jeremiah-x2/teamflow-api/internal/config"
 	"github.com/jeremiah-x2/teamflow-api/internal/database"
+	"github.com/jeremiah-x2/teamflow-api/internal/handler"
+	"github.com/jeremiah-x2/teamflow-api/internal/repository"
 	"github.com/jeremiah-x2/teamflow-api/internal/server"
+	"github.com/jeremiah-x2/teamflow-api/internal/service"
 )
 
 func main() {
@@ -42,7 +45,11 @@ func run() error {
 	}
 	defer pool.Close()
 
-	router := server.NewRouter(pool)
+	userRepository := repository.NewUserRepository(pool)
+	userService := service.NewUserService(userRepository)
+	authHandler := handler.NewAuthHandler(userService)
+
+	router := server.NewRouter(pool, authHandler, "jwtSecret")
 	addr := ":" + cfg.Port
 
 	srv := &http.Server{

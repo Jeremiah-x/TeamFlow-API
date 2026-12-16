@@ -8,7 +8,8 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
-	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/jeremiah-x2/teamflow-api/internal/handler"
+	customMiddleware "github.com/jeremiah-x2/teamflow-api/internal/middleware"
 )
 
 type Pinger interface {
@@ -19,9 +20,9 @@ type Server struct {
 	DB Pinger
 }
 
-func NewRouter(pool *pgxpool.Pool) http.Handler {
+func NewRouter(db Pinger, authHandler *handler.AuthHandler, orgService customMiddleware.OrganizationAuthorizer, jwtSecret string) http.Handler {
 	s := &Server{
-		DB: pool,
+		DB: db,
 	}
 
 	r := chi.NewRouter()
@@ -31,6 +32,20 @@ func NewRouter(pool *pgxpool.Pool) http.Handler {
 	r.Get("/health", s.healthHandler)
 	r.Get("/hello", s.helloHandler)
 	r.Get("/slow", s.slowHandler)
+
+	r.Post("/auth/register", authHandler.Register)
+
+	r.Group(func(r chi.Router) {
+		r.Use(customMiddleware.AuthMiddleware(jwtSecret))
+
+		r.Get("/profile", authHandler.Profile)
+		r.Route("/organizations/{organization_id}", func(r chi.Router) {
+			r.With(customMiddleware.OrganizationAuthMiddleware(orgService, "create")).Post("/projects", func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(http.StatusCreated)
+				_, _ = w.Write([]byte("project handler reached"))
+			})
+		})
+	})
 
 	return r
 }
@@ -64,7 +79,7 @@ func (s *Server) healthHandler(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusServiceUnavailable)
 		_, writeErr := w.Write([]byte(`{"status":"error","database":"disconnected"}`))
 		if writeErr != nil {
-			log.Printf("failed to write head response: %v", writeErr)
+			log.Printf("failed to write health response: %v", writeErr)
 		}
 		return
 	}
