@@ -27,6 +27,7 @@ func TestLoad_CustomValues(t *testing.T) {
 	t.Setenv("PORT", "9000")
 	t.Setenv("APP_ENV", "production")
 	t.Setenv("DATABASE_URL", "postgres://test:test@localhost:5432/test?sslmode=disable")
+	t.Setenv("JWT_SECRET", "super-secret-prod-key")
 
 	cfg, err := Load()
 
@@ -41,6 +42,10 @@ func TestLoad_CustomValues(t *testing.T) {
 	if cfg.AppEnv != "production" {
 		t.Fatalf("expected app environment production, got %q", cfg.AppEnv)
 	}
+
+	if cfg.JWTSecret != "super-secret-prod-key" {
+		t.Fatalf("expected jwt secret to be loaded, got %q", cfg.JWTSecret)
+	}
 }
 
 func TestLoad_MissingDatabaseURL(t *testing.T) {
@@ -52,4 +57,14 @@ func TestLoad_MissingDatabaseURL(t *testing.T) {
 		t.Fatal("expected an error when database url is missing")
 	}
 
+}
+
+func TestLoad_ProductionRequiresJWTSecret(t *testing.T) {
+	t.Setenv("APP_ENV", "production")
+	t.Setenv("DATABASE_URL", "postgres://test:test@localhost:5432/test?sslmode=disable")
+	t.Setenv("JWT_SECRET", "")
+
+	if _, err := Load(); err == nil {
+		t.Fatal("expected an error when JWT_SECRET is missing in production")
+	}
 }

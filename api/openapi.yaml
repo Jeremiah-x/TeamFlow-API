@@ -1,0 +1,1358 @@
+openapi: 3.1.0
+info:
+  title: TeamFlow API
+  version: 1.0.0
+  description: Multi-tenant project and task management REST API.
+servers:
+  - url: http://localhost:8080
+    description: Local development server
+
+components:
+  securitySchemes:
+    BearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+
+  parameters:
+    OrganizationID:
+      name: organization_id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    ProjectID:
+      name: project_id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    TaskID:
+      name: task_id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    CommentID:
+      name: comment_id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    UserID:
+      name: user_id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    InvitationID:
+      name: invitation_id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    LimitParam:
+      name: limit
+      in: query
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 100
+        default: 20
+    OffsetParam:
+      name: offset
+      in: query
+      schema:
+        type: integer
+        minimum: 0
+        default: 0
+
+  schemas:
+    ErrorResponse:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: string
+    Pagination:
+      type: object
+      required: [limit, offset, total]
+      properties:
+        limit:
+          type: integer
+        offset:
+          type: integer
+        total:
+          type: integer
+    RegisterRequest:
+      type: object
+      required: [email, password, full_name]
+      properties:
+        email:
+          type: string
+          format: email
+        password:
+          type: string
+          minLength: 8
+        full_name:
+          type: string
+    RegisterResponse:
+      type: object
+      required: [id, email, full_name, created_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        email:
+          type: string
+          format: email
+        full_name:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+    LoginRequest:
+      type: object
+      required: [email, password]
+      properties:
+        email:
+          type: string
+          format: email
+        password:
+          type: string
+    RefreshTokenRequest:
+      type: object
+      required: [refresh_token]
+      properties:
+        refresh_token:
+          type: string
+    AuthTokenResponse:
+      type: object
+      required: [access_token, refresh_token, token_type, expires_in]
+      properties:
+        access_token:
+          type: string
+        refresh_token:
+          type: string
+        token_type:
+          type: string
+          example: Bearer
+        expires_in:
+          type: integer
+          example: 900
+    ProfileResponse:
+      type: object
+      required: [id, user_id, email, full_name, created_at, updated_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        user_id:
+          type: string
+          format: uuid
+        email:
+          type: string
+          format: email
+        full_name:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    UpdateProfileRequest:
+      type: object
+      required: [full_name]
+      properties:
+        full_name:
+          type: string
+          maxLength: 255
+    ChangePasswordRequest:
+      type: object
+      required: [current_password, new_password]
+      properties:
+        current_password:
+          type: string
+        new_password:
+          type: string
+          minLength: 8
+    CreateOrganizationRequest:
+      type: object
+      required: [name, slug]
+      properties:
+        name:
+          type: string
+          maxLength: 255
+        slug:
+          type: string
+          pattern: '^[a-z0-9]+(?:-[a-z0-9]+)*$'
+    UpdateOrganizationRequest:
+      type: object
+      required: [name]
+      properties:
+        name:
+          type: string
+          maxLength: 255
+        slug:
+          type: string
+          pattern: '^[a-z0-9]+(?:-[a-z0-9]+)*$'
+    OrganizationResponse:
+      type: object
+      required: [id, name, slug, created_at, updated_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        slug:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    OrganizationMemberResponse:
+      type: object
+      required: [organization_id, user_id, email, full_name, role, joined_at]
+      properties:
+        organization_id:
+          type: string
+          format: uuid
+        user_id:
+          type: string
+          format: uuid
+        email:
+          type: string
+          format: email
+        full_name:
+          type: string
+        role:
+          type: string
+          enum: [admin, member, viewer]
+        joined_at:
+          type: string
+          format: date-time
+    UpdateMemberRoleRequest:
+      type: object
+      required: [role]
+      properties:
+        role:
+          type: string
+          enum: [admin, member, viewer]
+    InviteMemberRequest:
+      type: object
+      required: [email]
+      properties:
+        email:
+          type: string
+          format: email
+        role:
+          type: string
+          enum: [admin, member, viewer]
+          default: member
+    InvitationResponse:
+      type: object
+      required: [id, organization_id, email, role, expires_at, created_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        organization_id:
+          type: string
+          format: uuid
+        email:
+          type: string
+          format: email
+        role:
+          type: string
+          enum: [admin, member, viewer]
+        invited_by:
+          type: [string, "null"]
+          format: uuid
+        expires_at:
+          type: string
+          format: date-time
+        accepted_at:
+          type: [string, "null"]
+          format: date-time
+        revoked_at:
+          type: [string, "null"]
+          format: date-time
+        created_at:
+          type: string
+          format: date-time
+    CreateInvitationResponse:
+      allOf:
+        - $ref: '#/components/schemas/InvitationResponse'
+        - type: object
+          required: [delivery_status]
+          properties:
+            delivery_status:
+              type: string
+              example: deferred
+            token:
+              type: string
+    AcceptInvitationRequest:
+      type: object
+      required: [token]
+      properties:
+        token:
+          type: string
+    CreateProjectRequest:
+      type: object
+      required: [name]
+      properties:
+        name:
+          type: string
+        description:
+          type: string
+    UpdateProjectRequest:
+      type: object
+      required: [name]
+      properties:
+        name:
+          type: string
+        description:
+          type: string
+    ProjectResponse:
+      type: object
+      required: [id, organization_id, name, description, created_at, updated_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        organization_id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        description:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    CreateTaskRequest:
+      type: object
+      required: [title]
+      properties:
+        title:
+          type: string
+          maxLength: 255
+        description:
+          type: string
+        status:
+          type: string
+          enum: [todo, in_progress, in_review, completed, cancelled]
+          default: todo
+        priority:
+          type: string
+          enum: [low, medium, high, urgent]
+          default: medium
+        assignee_id:
+          type: [string, "null"]
+          format: uuid
+        due_date:
+          type: [string, "null"]
+          format: date-time
+    UpdateTaskRequest:
+      type: object
+      description: At least one field must be provided. Explicit null clears nullable fields (description, assignee_id, due_date).
+      properties:
+        title:
+          type: string
+          maxLength: 255
+        description:
+          type: [string, "null"]
+        status:
+          type: string
+          enum: [todo, in_progress, in_review, completed, cancelled]
+        priority:
+          type: string
+          enum: [low, medium, high, urgent]
+        assignee_id:
+          type: [string, "null"]
+          format: uuid
+        due_date:
+          type: [string, "null"]
+          format: date-time
+    TaskResponse:
+      type: object
+      required: [id, organization_id, project_id, title, description, status, priority, created_at, updated_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        organization_id:
+          type: string
+          format: uuid
+        project_id:
+          type: string
+          format: uuid
+        title:
+          type: string
+        description:
+          type: string
+        status:
+          type: string
+          enum: [todo, in_progress, in_review, completed, cancelled]
+        priority:
+          type: string
+          enum: [low, medium, high, urgent]
+        assignee_id:
+          type: [string, "null"]
+          format: uuid
+        due_date:
+          type: [string, "null"]
+          format: date-time
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    ListTasksResponse:
+      type: object
+      required: [data, pagination]
+      properties:
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/TaskResponse'
+        pagination:
+          $ref: '#/components/schemas/Pagination'
+    CommentRequest:
+      type: object
+      required: [content]
+      properties:
+        content:
+          type: string
+    CommentResponse:
+      type: object
+      required: [id, organization_id, task_id, user_id, author_name, content, created_at, updated_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        organization_id:
+          type: string
+          format: uuid
+        task_id:
+          type: string
+          format: uuid
+        user_id:
+          type: string
+          format: uuid
+        author_name:
+          type: string
+        content:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    ListCommentsResponse:
+      type: object
+      required: [data, pagination]
+      properties:
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/CommentResponse'
+        pagination:
+          $ref: '#/components/schemas/Pagination'
+    ActivityResponse:
+      type: object
+      required: [id, organization_id, actor_name, entity_type, entity_id, action, metadata, created_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        organization_id:
+          type: string
+          format: uuid
+        actor_id:
+          type: [string, "null"]
+          format: uuid
+        actor_name:
+          type: string
+        entity_type:
+          type: string
+        entity_id:
+          type: string
+          format: uuid
+        action:
+          type: string
+        metadata:
+          type: object
+          additionalProperties: true
+        created_at:
+          type: string
+          format: date-time
+    ListActivitiesResponse:
+      type: object
+      required: [data, pagination]
+      properties:
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/ActivityResponse'
+        pagination:
+          $ref: '#/components/schemas/Pagination'
+
+paths:
+  /health:
+    get:
+      summary: Health check
+      responses:
+        '200':
+          description: Database connected
+        '503':
+          description: Database disconnected
+  /hello:
+    get:
+      summary: Welcome endpoint
+      responses:
+        '200':
+          description: Greeting message
+  /slow:
+    get:
+      summary: Simulated slow endpoint (8s)
+      responses:
+        '200':
+          description: Completed slow request
+
+  /auth/register:
+    post:
+      summary: Register a new user
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RegisterRequest'
+      responses:
+        '201':
+          description: Created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RegisterResponse'
+        '400':
+          description: Invalid request or validation error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: Email already exists
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /auth/login:
+    post:
+      summary: Log in and obtain access and refresh tokens
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LoginRequest'
+      responses:
+        '200':
+          description: Authenticated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthTokenResponse'
+        '400':
+          description: Invalid payload
+        '401':
+          description: Invalid credentials
+
+  /auth/refresh:
+    post:
+      summary: Rotate refresh token and issue new access token
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RefreshTokenRequest'
+      responses:
+        '200':
+          description: Tokens rotated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthTokenResponse'
+        '401':
+          description: Invalid, expired, or revoked refresh token
+
+  /auth/logout:
+    post:
+      summary: Revoke a refresh token
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RefreshTokenRequest'
+      responses:
+        '204':
+          description: Logged out
+        '400':
+          description: Missing refresh token
+
+  /profile:
+    get:
+      summary: Get authenticated user profile
+      security:
+        - BearerAuth: []
+      responses:
+        '200':
+          description: User profile
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProfileResponse'
+        '401':
+          description: Unauthorized
+    put:
+      summary: Update authenticated user profile
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateProfileRequest'
+      responses:
+        '200':
+          description: Profile updated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProfileResponse'
+        '400':
+          description: Invalid input
+        '401':
+          description: Unauthorized
+
+  /profile/password:
+    put:
+      summary: Change authenticated user password and revoke all refresh tokens
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ChangePasswordRequest'
+      responses:
+        '204':
+          description: Password changed
+        '400':
+          description: Invalid input
+        '401':
+          description: Unauthorized or incorrect current password
+
+  /organizations:
+    post:
+      summary: Create an organization and add the creator as admin
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateOrganizationRequest'
+      responses:
+        '201':
+          description: Organization created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OrganizationResponse'
+        '400':
+          description: Invalid input
+        '401':
+          description: Unauthorized
+        '409':
+          description: Slug already exists
+    get:
+      summary: List organizations the authenticated user belongs to
+      security:
+        - BearerAuth: []
+      responses:
+        '200':
+          description: Organizations list
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/OrganizationResponse'
+        '401':
+          description: Unauthorized
+
+  /invitations/accept:
+    post:
+      summary: Accept an organization invitation
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AcceptInvitationRequest'
+      responses:
+        '200':
+          description: Membership created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OrganizationMemberResponse'
+        '400':
+          description: Invalid or expired invitation
+        '401':
+          description: Unauthorized
+        '403':
+          description: Authenticated user email does not match invitation
+        '404':
+          description: Invitation not found
+        '409':
+          description: Already accepted, revoked, or already a member
+
+  /organizations/{organization_id}:
+    parameters:
+      - $ref: '#/components/parameters/OrganizationID'
+    get:
+      summary: Get organization details (requires read permission)
+      security:
+        - BearerAuth: []
+      responses:
+        '200':
+          description: Organization
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OrganizationResponse'
+        '401':
+          description: Unauthorized
+        '403':
+          description: Forbidden
+        '404':
+          description: Organization not found
+    put:
+      summary: Update organization details (requires update permission)
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateOrganizationRequest'
+      responses:
+        '200':
+          description: Updated organization
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OrganizationResponse'
+        '400':
+          description: Invalid input
+        '403':
+          description: Forbidden
+        '409':
+          description: Slug conflict
+    delete:
+      summary: Delete organization (requires delete permission / admin)
+      security:
+        - BearerAuth: []
+      responses:
+        '204':
+          description: Deleted
+        '403':
+          description: Forbidden
+        '404':
+          description: Not found
+
+  /organizations/{organization_id}/members:
+    parameters:
+      - $ref: '#/components/parameters/OrganizationID'
+    get:
+      summary: List organization members (requires read permission)
+      security:
+        - BearerAuth: []
+      responses:
+        '200':
+          description: Members list
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/OrganizationMemberResponse'
+        '403':
+          description: Forbidden
+
+  /organizations/{organization_id}/members/me:
+    parameters:
+      - $ref: '#/components/parameters/OrganizationID'
+    delete:
+      summary: Leave organization (blocks removing last admin)
+      security:
+        - BearerAuth: []
+      responses:
+        '204':
+          description: Left organization
+        '403':
+          description: Forbidden
+        '409':
+          description: Cannot remove last admin
+
+  /organizations/{organization_id}/members/{user_id}:
+    parameters:
+      - $ref: '#/components/parameters/OrganizationID'
+      - $ref: '#/components/parameters/UserID'
+    get:
+      summary: Get an organization member (requires read permission)
+      security:
+        - BearerAuth: []
+      responses:
+        '200':
+          description: Member details
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OrganizationMemberResponse'
+        '404':
+          description: Member not found
+    delete:
+      summary: Remove a member (requires delete permission / admin, blocks removing last admin)
+      security:
+        - BearerAuth: []
+      responses:
+        '204':
+          description: Removed
+        '403':
+          description: Forbidden
+        '409':
+          description: Cannot remove last admin
+
+  /organizations/{organization_id}/members/{user_id}/role:
+    parameters:
+      - $ref: '#/components/parameters/OrganizationID'
+      - $ref: '#/components/parameters/UserID'
+    put:
+      summary: Update a member's role (admin only, blocks demoting last admin)
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateMemberRoleRequest'
+      responses:
+        '200':
+          description: Updated member
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OrganizationMemberResponse'
+        '400':
+          description: Invalid role
+        '403':
+          description: Forbidden
+        '404':
+          description: Member not found
+        '409':
+          description: Cannot demote last admin
+
+  /organizations/{organization_id}/invitations:
+    parameters:
+      - $ref: '#/components/parameters/OrganizationID'
+    post:
+      summary: Create an invitation (admin only)
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/InviteMemberRequest'
+      responses:
+        '201':
+          description: Invitation created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CreateInvitationResponse'
+        '403':
+          description: Forbidden
+        '409':
+          description: Active invitation or membership already exists
+    get:
+      summary: List organization invitations (admin only)
+      security:
+        - BearerAuth: []
+      responses:
+        '200':
+          description: Invitations list
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/InvitationResponse'
+        '403':
+          description: Forbidden
+
+  /organizations/{organization_id}/invitations/{invitation_id}:
+    parameters:
+      - $ref: '#/components/parameters/OrganizationID'
+      - $ref: '#/components/parameters/InvitationID'
+    delete:
+      summary: Revoke an invitation (admin only)
+      security:
+        - BearerAuth: []
+      responses:
+        '204':
+          description: Revoked
+        '403':
+          description: Forbidden
+        '404':
+          description: Not found
+        '409':
+          description: Already accepted or revoked
+
+  /organizations/{organization_id}/projects:
+    parameters:
+      - $ref: '#/components/parameters/OrganizationID'
+    post:
+      summary: Create project (requires create permission)
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateProjectRequest'
+      responses:
+        '201':
+          description: Created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProjectResponse'
+        '409':
+          description: Duplicate project name in organization
+    get:
+      summary: List projects (requires read permission)
+      security:
+        - BearerAuth: []
+      responses:
+        '200':
+          description: Projects list
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/ProjectResponse'
+
+  /organizations/{organization_id}/projects/{project_id}:
+    parameters:
+      - $ref: '#/components/parameters/OrganizationID'
+      - $ref: '#/components/parameters/ProjectID'
+    get:
+      summary: Get project (requires read permission)
+      security:
+        - BearerAuth: []
+      responses:
+        '200':
+          description: Project
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProjectResponse'
+        '404':
+          description: Project not found
+    put:
+      summary: Update project (requires update permission)
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateProjectRequest'
+      responses:
+        '200':
+          description: Updated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProjectResponse'
+    delete:
+      summary: Delete project (requires delete permission)
+      security:
+        - BearerAuth: []
+      responses:
+        '204':
+          description: Deleted
+
+  /organizations/{organization_id}/projects/{project_id}/tasks:
+    parameters:
+      - $ref: '#/components/parameters/OrganizationID'
+      - $ref: '#/components/parameters/ProjectID'
+    post:
+      summary: Create task (requires create permission)
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateTaskRequest'
+      responses:
+        '201':
+          description: Task created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TaskResponse'
+        '400':
+          description: Validation error or assignee not in organization
+        '404':
+          description: Project not found
+    get:
+      summary: List tasks with filtering and pagination (requires read permission)
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: status
+          in: query
+          schema:
+            type: string
+            enum: [todo, in_progress, in_review, completed, cancelled]
+        - name: priority
+          in: query
+          schema:
+            type: string
+            enum: [low, medium, high, urgent]
+        - name: assignee_id
+          in: query
+          schema:
+            type: string
+            format: uuid
+        - name: search
+          in: query
+          schema:
+            type: string
+        - $ref: '#/components/parameters/LimitParam'
+        - $ref: '#/components/parameters/OffsetParam'
+      responses:
+        '200':
+          description: Paginated tasks
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ListTasksResponse'
+
+  /organizations/{organization_id}/projects/{project_id}/tasks/{task_id}:
+    parameters:
+      - $ref: '#/components/parameters/OrganizationID'
+      - $ref: '#/components/parameters/ProjectID'
+      - $ref: '#/components/parameters/TaskID'
+    get:
+      summary: Get task (requires read permission)
+      security:
+        - BearerAuth: []
+      responses:
+        '200':
+          description: Task
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TaskResponse'
+        '404':
+          description: Task not found
+    put:
+      summary: Update task (requires update permission)
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateTaskRequest'
+      responses:
+        '200':
+          description: Updated task
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TaskResponse'
+    delete:
+      summary: Delete task (requires delete permission)
+      security:
+        - BearerAuth: []
+      responses:
+        '204':
+          description: Deleted
+
+  /organizations/{organization_id}/projects/{project_id}/tasks/{task_id}/status:
+    parameters:
+      - $ref: '#/components/parameters/OrganizationID'
+      - $ref: '#/components/parameters/ProjectID'
+      - $ref: '#/components/parameters/TaskID'
+    patch:
+      summary: Update task status (requires update permission)
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [status]
+              properties:
+                status:
+                  type: string
+                  enum: [todo, in_progress, in_review, completed, cancelled]
+      responses:
+        '200':
+          description: Updated task
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TaskResponse'
+
+  /organizations/{organization_id}/projects/{project_id}/tasks/{task_id}/assignee:
+    parameters:
+      - $ref: '#/components/parameters/OrganizationID'
+      - $ref: '#/components/parameters/ProjectID'
+      - $ref: '#/components/parameters/TaskID'
+    patch:
+      summary: Assign or unassign a task (requires update permission)
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [assignee_id]
+              properties:
+                assignee_id:
+                  type: [string, "null"]
+                  format: uuid
+      responses:
+        '200':
+          description: Updated task
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TaskResponse'
+
+  /organizations/{organization_id}/projects/{project_id}/tasks/{task_id}/priority:
+    parameters:
+      - $ref: '#/components/parameters/OrganizationID'
+      - $ref: '#/components/parameters/ProjectID'
+      - $ref: '#/components/parameters/TaskID'
+    patch:
+      summary: Update task priority (requires update permission)
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [priority]
+              properties:
+                priority:
+                  type: string
+                  enum: [low, medium, high, urgent]
+      responses:
+        '200':
+          description: Updated task
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TaskResponse'
+
+  /organizations/{organization_id}/projects/{project_id}/tasks/{task_id}/comments:
+    parameters:
+      - $ref: '#/components/parameters/OrganizationID'
+      - $ref: '#/components/parameters/ProjectID'
+      - $ref: '#/components/parameters/TaskID'
+    post:
+      summary: Create a task comment (requires create permission)
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CommentRequest'
+      responses:
+        '201':
+          description: Comment created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CommentResponse'
+    get:
+      summary: List task comments in chronological order (requires read permission)
+      security:
+        - BearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/LimitParam'
+        - $ref: '#/components/parameters/OffsetParam'
+      responses:
+        '200':
+          description: Paginated comments
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ListCommentsResponse'
+
+  /organizations/{organization_id}/projects/{project_id}/tasks/{task_id}/comments/{comment_id}:
+    parameters:
+      - $ref: '#/components/parameters/OrganizationID'
+      - $ref: '#/components/parameters/ProjectID'
+      - $ref: '#/components/parameters/TaskID'
+      - $ref: '#/components/parameters/CommentID'
+    put:
+      summary: Update a comment (author or admin)
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CommentRequest'
+      responses:
+        '200':
+          description: Updated comment
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CommentResponse'
+        '403':
+          description: Forbidden
+        '404':
+          description: Comment or task not found
+    delete:
+      summary: Delete a comment (author or admin)
+      security:
+        - BearerAuth: []
+      responses:
+        '204':
+          description: Deleted
+        '403':
+          description: Forbidden
+
+  /organizations/{organization_id}/activities:
+    parameters:
+      - $ref: '#/components/parameters/OrganizationID'
+    get:
+      summary: List organization activities (requires read permission)
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: entity_type
+          in: query
+          schema:
+            type: string
+        - name: actor_id
+          in: query
+          schema:
+            type: string
+            format: uuid
+        - name: action
+          in: query
+          schema:
+            type: string
+        - $ref: '#/components/parameters/LimitParam'
+        - $ref: '#/components/parameters/OffsetParam'
+      responses:
+        '200':
+          description: Paginated organization activities
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ListActivitiesResponse'
+
+  /organizations/{organization_id}/projects/{project_id}/activities:
+    parameters:
+      - $ref: '#/components/parameters/OrganizationID'
+      - $ref: '#/components/parameters/ProjectID'
+    get:
+      summary: List project and project-task activities (requires read permission)
+      security:
+        - BearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/LimitParam'
+        - $ref: '#/components/parameters/OffsetParam'
+      responses:
+        '200':
+          description: Paginated project activities
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ListActivitiesResponse'
+
+  /organizations/{organization_id}/projects/{project_id}/tasks/{task_id}/activities:
+    parameters:
+      - $ref: '#/components/parameters/OrganizationID'
+      - $ref: '#/components/parameters/ProjectID'
+      - $ref: '#/components/parameters/TaskID'
+    get:
+      summary: List task and task-comment activities (requires read permission)
+      security:
+        - BearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/LimitParam'
+        - $ref: '#/components/parameters/OffsetParam'
+      responses:
+        '200':
+          description: Paginated task activities
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ListActivitiesResponse'

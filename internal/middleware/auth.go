@@ -10,22 +10,12 @@ import (
 
 type contextKey struct{}
 
-var userIDKey = contextKey{}
-
 func ContextWithUserID(ctx context.Context, userID string) context.Context {
-	return context.WithValue(ctx, userIDKey, userID)
+	return auth.ContextWithUserID(ctx, userID)
 }
 
 func GetUserID(ctx context.Context) (string, bool) {
-	userID := ctx.Value(userIDKey)
-
-	str, ok := userID.(string)
-
-	if !ok {
-		return "", false
-	}
-
-	return str, true
+	return auth.GetUserID(ctx)
 }
 
 func AuthMiddleware(secret string) func(http.Handler) http.Handler {
@@ -53,7 +43,7 @@ func AuthMiddleware(secret string) func(http.Handler) http.Handler {
 				return
 			}
 
-			ctx := context.WithValue(r.Context(), userIDKey, claims.Subject)
+			ctx := ContextWithUserID(r.Context(), claims.Subject)
 			r = r.WithContext(ctx)
 
 			h.ServeHTTP(w, r)

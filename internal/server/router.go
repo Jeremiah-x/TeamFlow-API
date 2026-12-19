@@ -23,7 +23,12 @@ type Server struct {
 func NewRouter(
 	db Pinger,
 	authHandler *handler.AuthHandler,
+	organizationHandler *handler.OrganizationHandler,
+	invitationHandler *handler.InvitationHandler,
 	projectHandler *handler.ProjectHandler,
+	taskHandler *handler.TaskHandler,
+	commentHandler *handler.CommentHandler,
+	activityHandler *handler.ActivityHandler,
 	orgService customMiddleware.OrganizationAuthorizer,
 	jwtSecret string,
 ) http.Handler {
@@ -40,13 +45,47 @@ func NewRouter(
 	r.Get("/slow", s.slowHandler)
 
 	r.Post("/auth/register", authHandler.Register)
+	r.Post("/auth/login", authHandler.Login)
+	r.Post("/auth/refresh", authHandler.Refresh)
+	r.Post("/auth/logout", authHandler.Logout)
 
 	r.Group(func(r chi.Router) {
 		r.Use(customMiddleware.AuthMiddleware(jwtSecret))
 
 		r.Get("/profile", authHandler.Profile)
+		r.Put("/profile", authHandler.UpdateProfile)
+		r.Put("/profile/password", authHandler.ChangePassword)
+
+		r.Post("/organizations", organizationHandler.CreateOrganization)
+		r.Get("/organizations", organizationHandler.ListOrganizations)
+		r.Post("/invitations/accept", invitationHandler.AcceptInvitation)
 
 		r.Route("/organizations/{organization_id}", func(r chi.Router) {
+			r.With(customMiddleware.OrganizationAuthMiddleware(orgService, "read")).
+				Get("/", organizationHandler.GetOrganizationByID)
+			r.With(customMiddleware.OrganizationAuthMiddleware(orgService, "update")).
+				Put("/", organizationHandler.UpdateOrganization)
+			r.With(customMiddleware.OrganizationAuthMiddleware(orgService, "delete")).
+				Delete("/", organizationHandler.DeleteOrganization)
+
+			r.With(customMiddleware.OrganizationAuthMiddleware(orgService, "read")).
+				Get("/members", organizationHandler.ListMembers)
+			r.With(customMiddleware.OrganizationAuthMiddleware(orgService, "read")).
+				Delete("/members/me", organizationHandler.LeaveOrganization)
+			r.With(customMiddleware.OrganizationAuthMiddleware(orgService, "read")).
+				Get("/members/{user_id}", organizationHandler.GetMember)
+			r.With(customMiddleware.OrganizationAuthMiddleware(orgService, "update")).
+				Put("/members/{user_id}/role", organizationHandler.UpdateMemberRole)
+			r.With(customMiddleware.OrganizationAuthMiddleware(orgService, "delete")).
+				Delete("/members/{user_id}", organizationHandler.RemoveMember)
+
+			r.With(customMiddleware.OrganizationAuthMiddleware(orgService, "create")).
+				Post("/invitations", invitationHandler.InviteMember)
+			r.With(customMiddleware.OrganizationAuthMiddleware(orgService, "read")).
+				Get("/invitations", invitationHandler.ListInvitations)
+			r.With(customMiddleware.OrganizationAuthMiddleware(orgService, "delete")).
+				Delete("/invitations/{invitation_id}", invitationHandler.RevokeInvitation)
+
 			r.With(customMiddleware.OrganizationAuthMiddleware(orgService, "create")).Post("/projects", projectHandler.CreateProject)
 			r.With(customMiddleware.OrganizationAuthMiddleware(orgService, "read")).Get("/projects", projectHandler.ListProjects)
 			r.With(customMiddleware.OrganizationAuthMiddleware(orgService, "read")).Get("/projects/{project_id}", projectHandler.GetProjectByID)
@@ -56,6 +95,46 @@ func NewRouter(
 
 			r.With(customMiddleware.OrganizationAuthMiddleware(orgService, "delete")).
 				Delete("/projects/{project_id}", projectHandler.DeleteProject)
+
+			r.With(customMiddleware.OrganizationAuthMiddleware(orgService, "create")).
+				Post("/projects/{project_id}/tasks", taskHandler.CreateTask)
+
+			r.With(customMiddleware.OrganizationAuthMiddleware(orgService, "read")).
+				Get("/projects/{project_id}/tasks", taskHandler.ListTasks)
+
+			r.With(customMiddleware.OrganizationAuthMiddleware(orgService, "read")).
+				Get("/projects/{project_id}/tasks/{task_id}", taskHandler.GetTaskByID)
+
+			r.With(customMiddleware.OrganizationAuthMiddleware(orgService, "update")).
+				Put("/projects/{project_id}/tasks/{task_id}", taskHandler.UpdateTask)
+
+			r.With(customMiddleware.OrganizationAuthMiddleware(orgService, "delete")).
+				Delete("/projects/{project_id}/tasks/{task_id}", taskHandler.DeleteTask)
+
+			r.With(customMiddleware.OrganizationAuthMiddleware(orgService, "update")).
+				Patch("/projects/{project_id}/tasks/{task_id}/status", taskHandler.UpdateTaskStatus)
+
+			r.With(customMiddleware.OrganizationAuthMiddleware(orgService, "update")).
+				Patch("/projects/{project_id}/tasks/{task_id}/assignee", taskHandler.UpdateTaskAssignee)
+
+			r.With(customMiddleware.OrganizationAuthMiddleware(orgService, "update")).
+				Patch("/projects/{project_id}/tasks/{task_id}/priority", taskHandler.UpdateTaskPriority)
+
+			r.With(customMiddleware.OrganizationAuthMiddleware(orgService, "create")).
+				Post("/projects/{project_id}/tasks/{task_id}/comments", commentHandler.CreateComment)
+			r.With(customMiddleware.OrganizationAuthMiddleware(orgService, "read")).
+				Get("/projects/{project_id}/tasks/{task_id}/comments", commentHandler.ListComments)
+			r.With(customMiddleware.OrganizationAuthMiddleware(orgService, "update")).
+				Put("/projects/{project_id}/tasks/{task_id}/comments/{comment_id}", commentHandler.UpdateComment)
+			r.With(customMiddleware.OrganizationAuthMiddleware(orgService, "update")).
+				Delete("/projects/{project_id}/tasks/{task_id}/comments/{comment_id}", commentHandler.DeleteComment)
+
+			r.With(customMiddleware.OrganizationAuthMiddleware(orgService, "read")).
+				Get("/activities", activityHandler.ListOrganizationActivities)
+			r.With(customMiddleware.OrganizationAuthMiddleware(orgService, "read")).
+				Get("/projects/{project_id}/activities", activityHandler.ListProjectActivities)
+			r.With(customMiddleware.OrganizationAuthMiddleware(orgService, "read")).
+				Get("/projects/{project_id}/tasks/{task_id}/activities", activityHandler.ListTaskActivities)
 		})
 	})
 

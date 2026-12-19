@@ -28,13 +28,21 @@ type ProjectRepository interface {
 }
 
 type ProjectService struct {
-	repo ProjectRepository
+	repo             ProjectRepository
+	txRunner         TxRunner
+	activityRecorder ActivityRecorder
 }
 
 func NewProjectService(repo ProjectRepository) *ProjectService {
 	return &ProjectService{
 		repo: repo,
 	}
+}
+
+func (s *ProjectService) WithActivity(txRunner TxRunner, recorder ActivityRecorder) *ProjectService {
+	s.txRunner = txRunner
+	s.activityRecorder = recorder
+	return s
 }
 
 func (s *ProjectService) CreateProject(ctx context.Context, organizationID, name, description string) (*repository.Project, error) {
@@ -57,13 +65,30 @@ func (s *ProjectService) CreateProject(ctx context.Context, organizationID, name
 		Description:    description,
 	}
 
-	createdProject, err := s.repo.CreateProject(ctx, project)
-
-	if err != nil {
-		if database.IsUniqueViolation(err) {
-			return nil, ErrProjectAlreadyExists
+	var createdProject *repository.Project
+	err := runInTx(ctx, s.txRunner, func(txCtx context.Context) error {
+		var err error
+		createdProject, err = s.repo.CreateProject(txCtx, project)
+		if err != nil {
+			if database.IsUniqueViolation(err) {
+				return ErrProjectAlreadyExists
+			}
+			return fmt.Errorf("create project: %w", err)
 		}
-		return nil, fmt.Errorf("create project: %w", err)
+
+		return recordActivity(
+			txCtx,
+			s.activityRecorder,
+			orgID,
+			"",
+			"project",
+			createdProject.ID,
+			"project.created",
+			map[string]any{"name": createdProject.Name},
+		)
+	})
+	if err != nil {
+		return nil, err
 	}
 
 	return createdProject, nil
@@ -137,24 +162,39 @@ func (s *ProjectService) UpdateProject(
 		return nil, fmt.Errorf("%w: %v", ErrInvalidProjectID, err)
 	}
 
-	updatedProject, err := s.repo.UpdateProject(
-		ctx,
-		orgID.String(),
-		projID.String(),
-		name,
-		description,
-	)
+	var updatedProject *repository.Project
+	err := runInTx(ctx, s.txRunner, func(txCtx context.Context) error {
+		var err error
+		updatedProject, err = s.repo.UpdateProject(
+			txCtx,
+			orgID.String(),
+			projID.String(),
+			name,
+			description,
+		)
+		if err != nil {
+			if errors.Is(err, repository.ErrProjectNotFound) {
+				return ErrProjectNotFound
+			}
+			if database.IsUniqueViolation(err) {
+				return ErrProjectAlreadyExists
+			}
+			return fmt.Errorf("update project: %w", err)
+		}
 
+		return recordActivity(
+			txCtx,
+			s.activityRecorder,
+			orgID,
+			"",
+			"project",
+			updatedProject.ID,
+			"project.updated",
+			map[string]any{"name": updatedProject.Name},
+		)
+	})
 	if err != nil {
-		if errors.Is(err, repository.ErrProjectNotFound) {
-			return nil, ErrProjectNotFound
-		}
-
-		if database.IsUniqueViolation(err) {
-			return nil, ErrProjectAlreadyExists
-		}
-
-		return nil, fmt.Errorf("update project: %w", err)
+		return nil, err
 	}
 
 	return updatedProject, nil
@@ -178,15 +218,23 @@ func (s *ProjectService) DeleteProject(
 		return fmt.Errorf("%w: %v", ErrInvalidProjectID, err)
 	}
 
-	err := s.repo.DeleteProject(ctx, orgID.String(), projID.String())
-
-	if err != nil {
-		if errors.Is(err, repository.ErrProjectNotFound) {
-			return ErrProjectNotFound
+	return runInTx(ctx, s.txRunner, func(txCtx context.Context) error {
+		if err := s.repo.DeleteProject(txCtx, orgID.String(), projID.String()); err != nil {
+			if errors.Is(err, repository.ErrProjectNotFound) {
+				return ErrProjectNotFound
+			}
+			return fmt.Errorf("delete project: %w", err)
 		}
 
-		return fmt.Errorf("delete project: %w", err)
-	}
-
-	return nil
+		return recordActivity(
+			txCtx,
+			s.activityRecorder,
+			orgID,
+			"",
+			"project",
+			projID,
+			"project.deleted",
+			nil,
+		)
+	})
 }

@@ -168,3 +168,43 @@ func TestGetUserByEmail_NotFound(t *testing.T) {
 		t.Fatalf("expected pgx.ErrNoRows, got: %v", err)
 	}
 }
+
+func TestGetUserByID(t *testing.T) {
+	ctx := context.Background()
+	dbUrl := "postgres://teamflow:teamflow_dev_password@localhost:5433/teamflow?sslmode=disable"
+
+	pool, err := database.NewPostgresPool(ctx, dbUrl)
+	if err != nil {
+		t.Fatalf("error creating pool: %v", err)
+	}
+	t.Cleanup(pool.Close)
+
+	repo := NewUserRepository(pool)
+	testEmail := fmt.Sprintf("test-by-id-%d@email.com", time.Now().UnixNano())
+	created, err := repo.CreateUser(ctx, User{
+		Email:        testEmail,
+		PasswordHash: "fake_password_hash",
+		FullName:     "By ID User",
+	})
+	if err != nil {
+		t.Fatalf("error creating user: %v", err)
+	}
+
+	t.Cleanup(func() {
+		if _, err := pool.Exec(context.Background(), "DELETE FROM users WHERE id = $1", created.ID); err != nil {
+			t.Errorf("failed to clean up test user: %v", err)
+		}
+	})
+
+	got, err := repo.GetUserByID(ctx, created.ID.String())
+	if err != nil {
+		t.Fatalf("GetUserByID failed: %v", err)
+	}
+	if got.ID != created.ID || got.Email != testEmail || got.FullName != "By ID User" {
+		t.Fatalf("unexpected user: %+v", got)
+	}
+
+	if _, err := repo.GetUserByID(ctx, "65a74f81-76f3-4ea6-97cb-1f3ccf960b8c"); !errors.Is(err, pgx.ErrNoRows) {
+		t.Fatalf("expected pgx.ErrNoRows, got: %v", err)
+	}
+}
