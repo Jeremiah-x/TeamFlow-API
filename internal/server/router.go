@@ -20,7 +20,13 @@ type Server struct {
 	DB Pinger
 }
 
-func NewRouter(db Pinger, authHandler *handler.AuthHandler, orgService customMiddleware.OrganizationAuthorizer, jwtSecret string) http.Handler {
+func NewRouter(
+	db Pinger,
+	authHandler *handler.AuthHandler,
+	projectHandler *handler.ProjectHandler,
+	orgService customMiddleware.OrganizationAuthorizer,
+	jwtSecret string,
+) http.Handler {
 	s := &Server{
 		DB: db,
 	}
@@ -39,11 +45,17 @@ func NewRouter(db Pinger, authHandler *handler.AuthHandler, orgService customMid
 		r.Use(customMiddleware.AuthMiddleware(jwtSecret))
 
 		r.Get("/profile", authHandler.Profile)
+
 		r.Route("/organizations/{organization_id}", func(r chi.Router) {
-			r.With(customMiddleware.OrganizationAuthMiddleware(orgService, "create")).Post("/projects", func(w http.ResponseWriter, r *http.Request) {
-				w.WriteHeader(http.StatusCreated)
-				_, _ = w.Write([]byte("project handler reached"))
-			})
+			r.With(customMiddleware.OrganizationAuthMiddleware(orgService, "create")).Post("/projects", projectHandler.CreateProject)
+			r.With(customMiddleware.OrganizationAuthMiddleware(orgService, "read")).Get("/projects", projectHandler.ListProjects)
+			r.With(customMiddleware.OrganizationAuthMiddleware(orgService, "read")).Get("/projects/{project_id}", projectHandler.GetProjectByID)
+
+			r.With(customMiddleware.OrganizationAuthMiddleware(orgService, "update")).
+				Put("/projects/{project_id}", projectHandler.UpdateProject)
+
+			r.With(customMiddleware.OrganizationAuthMiddleware(orgService, "delete")).
+				Delete("/projects/{project_id}", projectHandler.DeleteProject)
 		})
 	})
 

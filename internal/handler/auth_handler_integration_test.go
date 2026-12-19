@@ -18,6 +18,12 @@ import (
 	"github.com/jeremiah-x2/teamflow-api/internal/service"
 )
 
+type FakeOrgAuthorizer struct{}
+
+func (f *FakeOrgAuthorizer) AuthorizeAction(ctx context.Context, userID, organizationID, action string) error {
+	return nil
+}
+
 func TestRegister_IntegrationTest(t *testing.T) {
 	ctx := context.Background()
 	dbUrl := "postgres://teamflow:teamflow_dev_password@localhost:5433/teamflow?sslmode=disable"
@@ -34,7 +40,10 @@ func TestRegister_IntegrationTest(t *testing.T) {
 	userSrv := service.NewUserService(userRepo)
 	authHandler := handler.NewAuthHandler(userSrv)
 
-	r := server.NewRouter(pool, authHandler, "")
+	projHandler := handler.NewProjectHandler(&service.ProjectService{})
+
+	fkOrgAuthorizer := FakeOrgAuthorizer{}
+	r := server.NewRouter(pool, authHandler, projHandler, &fkOrgAuthorizer, "")
 	testEmail := fmt.Sprintf("integration-%d@example.com", time.Now().UnixNano())
 
 	t.Cleanup(func() {
@@ -127,7 +136,10 @@ func TestRegister_Integration_DuplicateEmail(t *testing.T) {
 	userSrv := service.NewUserService(userRepo)
 	authHandler := handler.NewAuthHandler(userSrv)
 
-	r := server.NewRouter(pool, authHandler, "")
+	fkOrgAuthorizer := FakeOrgAuthorizer{}
+	projHandler := handler.NewProjectHandler(&service.ProjectService{})
+
+	r := server.NewRouter(pool, authHandler, projHandler, &fkOrgAuthorizer, "")
 	testEmail := fmt.Sprintf("integration-%d@example.com", time.Now().UnixNano())
 
 	t.Cleanup(func() {

@@ -45,11 +45,21 @@ func run() error {
 	}
 	defer pool.Close()
 
+	// User dependencies
 	userRepository := repository.NewUserRepository(pool)
 	userService := service.NewUserService(userRepository)
 	authHandler := handler.NewAuthHandler(userService)
 
-	router := server.NewRouter(pool, authHandler, "jwtSecret")
+	//Organization dependencies
+	organizationRepository := repository.NewOrganizationRepository(pool)
+	organizationService := service.NewOrganizationService(organizationRepository)
+
+	// project dependencies
+	projectRepository := repository.NewProjectRepository(pool)
+	projectService := service.NewProjectService(projectRepository)
+	projectHandler := handler.NewProjectHandler(projectService)
+
+	router := server.NewRouter(pool, authHandler, projectHandler, organizationService, "jwtSecret")
 	addr := ":" + cfg.Port
 
 	srv := &http.Server{
