@@ -24,6 +24,7 @@ func NewRouter(
 	db Pinger,
 	authHandler *handler.AuthHandler,
 	projectHandler *handler.ProjectHandler,
+	taskHandler *handler.TaskHandler,
 	orgService customMiddleware.OrganizationAuthorizer,
 	jwtSecret string,
 ) http.Handler {
@@ -56,6 +57,30 @@ func NewRouter(
 
 			r.With(customMiddleware.OrganizationAuthMiddleware(orgService, "delete")).
 				Delete("/projects/{project_id}", projectHandler.DeleteProject)
+
+			r.With(customMiddleware.OrganizationAuthMiddleware(orgService, "create")).
+				Post("/projects/{project_id}/tasks", taskHandler.CreateTask)
+
+			r.With(customMiddleware.OrganizationAuthMiddleware(orgService, "read")).
+				Get("/projects/{project_id}/tasks", taskHandler.ListTasks)
+
+			r.With(customMiddleware.OrganizationAuthMiddleware(orgService, "read")).
+				Get("/projects/{project_id}/tasks/{task_id}", taskHandler.GetTaskByID)
+
+			r.With(customMiddleware.OrganizationAuthMiddleware(orgService, "update")).
+				Patch("/projects/{project_id}/tasks/{task_id}", taskHandler.UpdateTask)
+
+			r.With(customMiddleware.OrganizationAuthMiddleware(orgService, "delete")).
+				Delete("/projects/{project_id}/tasks/{task_id}", taskHandler.DeleteTask)
+
+			r.With(customMiddleware.OrganizationAuthMiddleware(orgService, "update")).
+				Patch("/projects/{project_id}/tasks/{task_id}/status", taskHandler.UpdateTaskStatus)
+
+			r.With(customMiddleware.OrganizationAuthMiddleware(orgService, "update")).
+				Patch("/projects/{project_id}/tasks/{task_id}/assignee", taskHandler.UpdateTaskAssignee)
+
+			r.With(customMiddleware.OrganizationAuthMiddleware(orgService, "update")).
+				Patch("/projects/{project_id}/tasks/{task_id}/priority", taskHandler.UpdateTaskPriority)
 		})
 	})
 

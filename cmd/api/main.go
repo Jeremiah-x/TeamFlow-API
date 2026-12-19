@@ -59,7 +59,12 @@ func run() error {
 	projectService := service.NewProjectService(projectRepository)
 	projectHandler := handler.NewProjectHandler(projectService)
 
-	router := server.NewRouter(pool, authHandler, projectHandler, organizationService, "jwtSecret")
+	// task dependencies
+	taskRepository := repository.NewTaskRepository(pool)
+	taskService := service.NewTaskService(taskRepository, projectRepository, organizationRepository)
+	taskHandler := handler.NewTaskHandler(taskService)
+
+	router := server.NewRouter(pool, authHandler, projectHandler, taskHandler, organizationService, "jwtSecret")
 	addr := ":" + cfg.Port
 
 	srv := &http.Server{

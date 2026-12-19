@@ -205,6 +205,7 @@ func TestOrganizationMiddlewareChain(t *testing.T) {
 				&FakePinger{},
 				&handler.AuthHandler{},
 				projHandler,
+				&handler.TaskHandler{},
 				&fakeAuthorizer,
 				testJWTSecret,
 			)
@@ -420,6 +421,7 @@ func TestProjectMutationMiddlewareChain(t *testing.T) {
 						&FakePinger{},
 						&handler.AuthHandler{},
 						projHandler,
+						&handler.TaskHandler{},
 						fakeAuthorizer,
 						testJWTSecret,
 					)
@@ -588,6 +590,264 @@ func TestProjectMutationMiddlewareChain(t *testing.T) {
 								rec.Body.String(),
 							)
 						}
+					}
+				})
+			}
+		})
+	}
+}
+
+type FakeTaskService struct {
+	Task        *repository.Task
+	ListResult  *service.TaskListResult
+	TotalCalls  int
+	LastOrgID   string
+	LastProjID  string
+	LastTaskID  string
+}
+
+func (f *FakeTaskService) CreateTask(ctx context.Context, input service.CreateTaskInput) (*repository.Task, error) {
+	f.TotalCalls++
+	f.LastOrgID = input.OrganizationID
+	f.LastProjID = input.ProjectID
+	return f.Task, nil
+}
+
+func (f *FakeTaskService) GetTaskByID(ctx context.Context, organizationID, projectID, taskID string) (*repository.Task, error) {
+	f.TotalCalls++
+	f.LastOrgID = organizationID
+	f.LastProjID = projectID
+	f.LastTaskID = taskID
+	return f.Task, nil
+}
+
+func (f *FakeTaskService) ListTasks(ctx context.Context, input service.ListTasksInput) (*service.TaskListResult, error) {
+	f.TotalCalls++
+	f.LastOrgID = input.OrganizationID
+	f.LastProjID = input.ProjectID
+	return f.ListResult, nil
+}
+
+func (f *FakeTaskService) UpdateTask(ctx context.Context, organizationID, projectID, taskID string, input service.UpdateTaskInput) (*repository.Task, error) {
+	f.TotalCalls++
+	f.LastOrgID = organizationID
+	f.LastProjID = projectID
+	f.LastTaskID = taskID
+	return f.Task, nil
+}
+
+func (f *FakeTaskService) UpdateTaskStatus(ctx context.Context, organizationID, projectID, taskID, status string) (*repository.Task, error) {
+	f.TotalCalls++
+	f.LastOrgID = organizationID
+	f.LastProjID = projectID
+	f.LastTaskID = taskID
+	return f.Task, nil
+}
+
+func (f *FakeTaskService) UpdateTaskPriority(ctx context.Context, organizationID, projectID, taskID, priority string) (*repository.Task, error) {
+	f.TotalCalls++
+	f.LastOrgID = organizationID
+	f.LastProjID = projectID
+	f.LastTaskID = taskID
+	return f.Task, nil
+}
+
+func (f *FakeTaskService) UpdateTaskAssignee(ctx context.Context, organizationID, projectID, taskID string, assigneeID service.Optional[string]) (*repository.Task, error) {
+	f.TotalCalls++
+	f.LastOrgID = organizationID
+	f.LastProjID = projectID
+	f.LastTaskID = taskID
+	return f.Task, nil
+}
+
+func (f *FakeTaskService) DeleteTask(ctx context.Context, organizationID, projectID, taskID string) error {
+	f.TotalCalls++
+	f.LastOrgID = organizationID
+	f.LastProjID = projectID
+	f.LastTaskID = taskID
+	return nil
+}
+
+func TestTaskMiddlewareChain(t *testing.T) {
+	const (
+		projID = "22222222-2222-2222-2222-222222222222"
+		taskID = "33333333-3333-3333-3333-333333333333"
+	)
+
+	base := "/organizations/" + testOrgID + "/projects/" + projID + "/tasks"
+
+	operations := []struct {
+		name           string
+		method         string
+		path           string
+		body           string
+		action         string
+		expectedStatus int
+		expectTaskID   bool
+	}{
+		{
+			name:           "create task",
+			method:         http.MethodPost,
+			path:           base,
+			body:           `{"title":"Task A"}`,
+			action:         "create",
+			expectedStatus: http.StatusCreated,
+		},
+		{
+			name:           "list tasks",
+			method:         http.MethodGet,
+			path:           base,
+			action:         "read",
+			expectedStatus: http.StatusOK,
+		},
+		{
+			name:           "get task",
+			method:         http.MethodGet,
+			path:           base + "/" + taskID,
+			action:         "read",
+			expectedStatus: http.StatusOK,
+			expectTaskID:   true,
+		},
+		{
+			name:           "update task",
+			method:         http.MethodPut,
+			path:           base + "/" + taskID,
+			body:           `{"title":"Updated"}`,
+			action:         "update",
+			expectedStatus: http.StatusOK,
+			expectTaskID:   true,
+		},
+		{
+			name:           "delete task",
+			method:         http.MethodDelete,
+			path:           base + "/" + taskID,
+			action:         "delete",
+			expectedStatus: http.StatusNoContent,
+			expectTaskID:   true,
+		},
+		{
+			name:           "patch task status",
+			method:         http.MethodPatch,
+			path:           base + "/" + taskID + "/status",
+			body:           `{"status":"completed"}`,
+			action:         "update",
+			expectedStatus: http.StatusOK,
+			expectTaskID:   true,
+		},
+		{
+			name:           "patch task assignee",
+			method:         http.MethodPatch,
+			path:           base + "/" + taskID + "/assignee",
+			body:           `{"assignee_id":null}`,
+			action:         "update",
+			expectedStatus: http.StatusOK,
+			expectTaskID:   true,
+		},
+		{
+			name:           "patch task priority",
+			method:         http.MethodPatch,
+			path:           base + "/" + taskID + "/priority",
+			body:           `{"priority":"urgent"}`,
+			action:         "update",
+			expectedStatus: http.StatusOK,
+			expectTaskID:   true,
+		},
+	}
+
+	authCases := []struct {
+		name           string
+		token          string
+		authorizerErr  error
+		expectedStatus int
+		expectedCalls  int
+	}{
+		{name: "successful authorization", token: "valid", expectedCalls: 1},
+		{name: "missing JWT", expectedStatus: http.StatusUnauthorized, expectedCalls: 0},
+		{name: "invalid JWT", token: "invalid", expectedStatus: http.StatusUnauthorized, expectedCalls: 0},
+		{name: "membership not found", token: "valid", authorizerErr: service.ErrMembershipNotFound, expectedStatus: http.StatusForbidden, expectedCalls: 1},
+		{name: "insufficient permissions", token: "valid", authorizerErr: service.ErrInsufficientPermissions, expectedStatus: http.StatusForbidden, expectedCalls: 1},
+		{name: "unexpected authorization error", token: "valid", authorizerErr: errors.New("db failure"), expectedStatus: http.StatusInternalServerError, expectedCalls: 1},
+	}
+
+	sampleTask := &repository.Task{
+		ID:             pgtype.UUID{Bytes: [16]byte{0x33}, Valid: true},
+		OrganizationID: pgtype.UUID{Bytes: [16]byte{0x67}, Valid: true},
+		ProjectID:      pgtype.UUID{Bytes: [16]byte{0x22}, Valid: true},
+		Title:          "Task A",
+		Status:         "todo",
+		Priority:       "medium",
+	}
+
+	for _, op := range operations {
+		t.Run(op.name, func(t *testing.T) {
+			for _, ac := range authCases {
+				t.Run(ac.name, func(t *testing.T) {
+					wantStatus := ac.expectedStatus
+					if ac.name == "successful authorization" {
+						wantStatus = op.expectedStatus
+					}
+
+					fakeAuth := &FakeOrganizationAuthorizer{Err: ac.authorizerErr}
+					fakeTaskSvc := &FakeTaskService{
+						Task: sampleTask,
+						ListResult: &service.TaskListResult{
+							Tasks: []repository.Task{*sampleTask},
+							Limit: 20,
+							Total: 1,
+						},
+					}
+
+					r := server.NewRouter(
+						&FakePinger{},
+						&handler.AuthHandler{},
+						handler.NewProjectHandler(&FakeProjectService{}),
+						handler.NewTaskHandler(fakeTaskSvc),
+						fakeAuth,
+						testJWTSecret,
+					)
+
+					req := httptest.NewRequest(op.method, op.path, strings.NewReader(op.body))
+					if op.body != "" {
+						req.Header.Set("Content-Type", "application/json")
+					}
+					if ac.token == "valid" {
+						tok, err := auth.GenerateAccessToken(testUserID, testJWTSecret)
+						if err != nil {
+							t.Fatal(err)
+						}
+						req.Header.Set("Authorization", "Bearer "+tok)
+					} else if ac.token == "invalid" {
+						req.Header.Set("Authorization", "Bearer invalid")
+					}
+
+					rec := httptest.NewRecorder()
+					r.ServeHTTP(rec, req)
+
+					if rec.Code != wantStatus {
+						t.Fatalf("expected status %d, got %d (%s)", wantStatus, rec.Code, rec.Body.String())
+					}
+					if fakeAuth.CallCount != ac.expectedCalls {
+						t.Fatalf("expected %d auth calls, got %d", ac.expectedCalls, fakeAuth.CallCount)
+					}
+					if ac.expectedCalls == 1 && fakeAuth.Action != op.action {
+						t.Errorf("expected action %q, got %q", op.action, fakeAuth.Action)
+					}
+
+					if ac.name != "successful authorization" {
+						if fakeTaskSvc.TotalCalls != 0 {
+							t.Errorf("expected task service not to be called when auth fails")
+						}
+						return
+					}
+
+					if fakeTaskSvc.TotalCalls != 1 {
+						t.Fatalf("expected 1 task service call, got %d", fakeTaskSvc.TotalCalls)
+					}
+					if fakeTaskSvc.LastOrgID != testOrgID || fakeTaskSvc.LastProjID != projID {
+						t.Errorf("unexpected org/proj IDs: org=%s proj=%s", fakeTaskSvc.LastOrgID, fakeTaskSvc.LastProjID)
+					}
+					if op.expectTaskID && fakeTaskSvc.LastTaskID != taskID {
+						t.Errorf("expected taskID %s, got %s", taskID, fakeTaskSvc.LastTaskID)
 					}
 				})
 			}
