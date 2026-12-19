@@ -208,6 +208,7 @@ func TestOrganizationMiddlewareChain(t *testing.T) {
 				&handler.InvitationHandler{},
 				projHandler,
 				&handler.TaskHandler{},
+				&handler.CommentHandler{},
 				&fakeAuthorizer,
 				testJWTSecret,
 			)
@@ -426,6 +427,7 @@ func TestProjectMutationMiddlewareChain(t *testing.T) {
 						&handler.InvitationHandler{},
 						projHandler,
 						&handler.TaskHandler{},
+						&handler.CommentHandler{},
 						fakeAuthorizer,
 						testJWTSecret,
 					)
@@ -808,6 +810,7 @@ func TestTaskMiddlewareChain(t *testing.T) {
 						&handler.InvitationHandler{},
 						handler.NewProjectHandler(&FakeProjectService{}),
 						handler.NewTaskHandler(fakeTaskSvc),
+						&handler.CommentHandler{},
 						fakeAuth,
 						testJWTSecret,
 					)
@@ -1081,6 +1084,7 @@ func TestOrganizationAndMembershipMiddlewareChain(t *testing.T) {
 						&handler.InvitationHandler{},
 						handler.NewProjectHandler(&FakeProjectService{}),
 						&handler.TaskHandler{},
+						&handler.CommentHandler{},
 						fakeAuth,
 						testJWTSecret,
 					)
@@ -1249,6 +1253,7 @@ func TestInvitationMiddlewareChain(t *testing.T) {
 						handler.NewInvitationHandler(fakeInvSvc),
 						handler.NewProjectHandler(&FakeProjectService{}),
 						&handler.TaskHandler{},
+						&handler.CommentHandler{},
 						fakeAuth,
 						testJWTSecret,
 					)
@@ -1281,6 +1286,139 @@ func TestInvitationMiddlewareChain(t *testing.T) {
 					}
 					if fakeInvSvc.TotalCalls != tc.wantSvcCalls {
 						t.Fatalf("expected %d service calls, got %d", tc.wantSvcCalls, fakeInvSvc.TotalCalls)
+					}
+				})
+			}
+		})
+	}
+}
+
+type FakeRouterCommentService struct {
+	Comment    *repository.TaskComment
+	ListResult *service.CommentListResult
+	TotalCalls int
+}
+
+func (f *FakeRouterCommentService) CreateComment(ctx context.Context, actorUserID, organizationID, projectID, taskID, content string) (*repository.TaskComment, error) {
+	f.TotalCalls++
+	return f.Comment, nil
+}
+
+func (f *FakeRouterCommentService) ListComments(ctx context.Context, organizationID, projectID, taskID string, limitPtr, offsetPtr *int) (*service.CommentListResult, error) {
+	f.TotalCalls++
+	return f.ListResult, nil
+}
+
+func (f *FakeRouterCommentService) UpdateComment(ctx context.Context, actorUserID, organizationID, projectID, taskID, commentID, content string) (*repository.TaskComment, error) {
+	f.TotalCalls++
+	return f.Comment, nil
+}
+
+func (f *FakeRouterCommentService) DeleteComment(ctx context.Context, actorUserID, organizationID, projectID, taskID, commentID string) error {
+	f.TotalCalls++
+	return nil
+}
+
+func TestCommentMiddlewareChain(t *testing.T) {
+	const (
+		projID    = "22222222-2222-2222-2222-222222222222"
+		taskID    = "33333333-3333-3333-3333-333333333333"
+		commentID = "66666666-6666-6666-6666-666666666666"
+	)
+
+	base := "/organizations/" + testOrgID + "/projects/" + projID + "/tasks/" + taskID + "/comments"
+
+	operations := []struct {
+		name           string
+		method         string
+		path           string
+		body           string
+		action         string
+		expectedStatus int
+	}{
+		{name: "create comment", method: http.MethodPost, path: base, body: `{"content":"Hello"}`, action: "create", expectedStatus: http.StatusCreated},
+		{name: "list comments", method: http.MethodGet, path: base, action: "read", expectedStatus: http.StatusOK},
+		{name: "update comment", method: http.MethodPut, path: base + "/" + commentID, body: `{"content":"Updated"}`, action: "update", expectedStatus: http.StatusOK},
+		{name: "delete comment", method: http.MethodDelete, path: base + "/" + commentID, action: "update", expectedStatus: http.StatusNoContent},
+	}
+
+	sampleComment := repository.TaskComment{
+		ID:             pgtype.UUID{Bytes: [16]byte{0x66}, Valid: true},
+		OrganizationID: pgtype.UUID{Bytes: [16]byte{0x67}, Valid: true},
+		TaskID:         pgtype.UUID{Bytes: [16]byte{0x33}, Valid: true},
+		UserID:         pgtype.UUID{Bytes: [16]byte{0x44}, Valid: true},
+		AuthorName:     "Author",
+		Content:        "Hello",
+	}
+
+	for _, op := range operations {
+		t.Run(op.name, func(t *testing.T) {
+			cases := []struct {
+				name          string
+				token         string
+				authorizerErr error
+				wantStatus    int
+				wantAuthCalls int
+				wantSvcCalls  int
+			}{
+				{name: "missing JWT", wantStatus: http.StatusUnauthorized},
+				{name: "invalid JWT", token: "invalid", wantStatus: http.StatusUnauthorized},
+				{name: "forbidden", token: "valid", authorizerErr: service.ErrInsufficientPermissions, wantStatus: http.StatusForbidden, wantAuthCalls: 1},
+				{name: "success", token: "valid", wantStatus: op.expectedStatus, wantAuthCalls: 1, wantSvcCalls: 1},
+			}
+
+			for _, tc := range cases {
+				t.Run(tc.name, func(t *testing.T) {
+					fakeAuth := &FakeOrganizationAuthorizer{Err: tc.authorizerErr}
+					fakeSvc := &FakeRouterCommentService{
+						Comment: &sampleComment,
+						ListResult: &service.CommentListResult{
+							Comments: []repository.TaskComment{sampleComment},
+							Limit:    20,
+							Total:    1,
+						},
+					}
+
+					r := server.NewRouter(
+						&FakePinger{},
+						&handler.AuthHandler{},
+						&handler.OrganizationHandler{},
+						&handler.InvitationHandler{},
+						handler.NewProjectHandler(&FakeProjectService{}),
+						&handler.TaskHandler{},
+						handler.NewCommentHandler(fakeSvc),
+						fakeAuth,
+						testJWTSecret,
+					)
+
+					req := httptest.NewRequest(op.method, op.path, strings.NewReader(op.body))
+					if op.body != "" {
+						req.Header.Set("Content-Type", "application/json")
+					}
+					if tc.token == "valid" {
+						tok, err := auth.GenerateAccessToken(testUserID, testJWTSecret)
+						if err != nil {
+							t.Fatal(err)
+						}
+						req.Header.Set("Authorization", "Bearer "+tok)
+					} else if tc.token == "invalid" {
+						req.Header.Set("Authorization", "Bearer invalid")
+					}
+
+					rec := httptest.NewRecorder()
+					r.ServeHTTP(rec, req)
+
+					if rec.Code != tc.wantStatus {
+						t.Fatalf("expected %d, got %d (%s)", tc.wantStatus, rec.Code, rec.Body.String())
+					}
+					if fakeAuth.CallCount != tc.wantAuthCalls {
+						t.Fatalf("expected %d auth calls, got %d", tc.wantAuthCalls, fakeAuth.CallCount)
+					}
+					if tc.wantAuthCalls == 1 && fakeAuth.Action != op.action {
+						t.Errorf("expected action %q, got %q", op.action, fakeAuth.Action)
+					}
+					if fakeSvc.TotalCalls != tc.wantSvcCalls {
+						t.Fatalf("expected %d service calls, got %d", tc.wantSvcCalls, fakeSvc.TotalCalls)
 					}
 				})
 			}

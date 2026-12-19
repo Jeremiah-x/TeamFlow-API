@@ -49,3 +49,14 @@ type OrganizationInvitation struct {
 	RevokedAt      pgtype.Timestamptz
 	CreatedAt      pgtype.Timestamptz
 }
+
+type TaskComment struct {
+	ID             pgtype.UUID
+	OrganizationID pgtype.UUID
+	TaskID         pgtype.UUID
+	UserID         pgtype.UUID
+	AuthorName     string
+	Content        string
+	CreatedAt      pgtype.Timestamptz
+	UpdatedAt      pgtype.Timestamptz
+}

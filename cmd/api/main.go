@@ -70,7 +70,12 @@ func run() error {
 	taskService := service.NewTaskService(taskRepository, projectRepository, organizationRepository)
 	taskHandler := handler.NewTaskHandler(taskService)
 
-	router := server.NewRouter(pool, authHandler, organizationHandler, invitationHandler, projectHandler, taskHandler, organizationService, "jwtSecret")
+	// comment dependencies
+	commentRepository := repository.NewCommentRepository(pool)
+	commentService := service.NewCommentService(commentRepository, taskRepository, organizationRepository)
+	commentHandler := handler.NewCommentHandler(commentService)
+
+	router := server.NewRouter(pool, authHandler, organizationHandler, invitationHandler, projectHandler, taskHandler, commentHandler, organizationService, "jwtSecret")
 	addr := ":" + cfg.Port
 
 	srv := &http.Server{

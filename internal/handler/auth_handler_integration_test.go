@@ -43,7 +43,7 @@ func TestRegister_IntegrationTest(t *testing.T) {
 	projHandler := handler.NewProjectHandler(&service.ProjectService{})
 
 	fkOrgAuthorizer := FakeOrgAuthorizer{}
-	r := server.NewRouter(pool, authHandler, &handler.OrganizationHandler{}, &handler.InvitationHandler{}, projHandler, &handler.TaskHandler{}, &fkOrgAuthorizer, "")
+	r := server.NewRouter(pool, authHandler, &handler.OrganizationHandler{}, &handler.InvitationHandler{}, projHandler, &handler.TaskHandler{}, &handler.CommentHandler{}, &fkOrgAuthorizer, "")
 	testEmail := fmt.Sprintf("integration-%d@example.com", time.Now().UnixNano())
 
 	t.Cleanup(func() {
@@ -139,7 +139,7 @@ func TestRegister_Integration_DuplicateEmail(t *testing.T) {
 	fkOrgAuthorizer := FakeOrgAuthorizer{}
 	projHandler := handler.NewProjectHandler(&service.ProjectService{})
 
-	r := server.NewRouter(pool, authHandler, &handler.OrganizationHandler{}, &handler.InvitationHandler{}, projHandler, &handler.TaskHandler{}, &fkOrgAuthorizer, "")
+	r := server.NewRouter(pool, authHandler, &handler.OrganizationHandler{}, &handler.InvitationHandler{}, projHandler, &handler.TaskHandler{}, &handler.CommentHandler{}, &fkOrgAuthorizer, "")
 	testEmail := fmt.Sprintf("integration-%d@example.com", time.Now().UnixNano())
 
 	t.Cleanup(func() {

@@ -27,6 +27,7 @@ func NewRouter(
 	invitationHandler *handler.InvitationHandler,
 	projectHandler *handler.ProjectHandler,
 	taskHandler *handler.TaskHandler,
+	commentHandler *handler.CommentHandler,
 	orgService customMiddleware.OrganizationAuthorizer,
 	jwtSecret string,
 ) http.Handler {
@@ -112,6 +113,15 @@ func NewRouter(
 
 			r.With(customMiddleware.OrganizationAuthMiddleware(orgService, "update")).
 				Patch("/projects/{project_id}/tasks/{task_id}/priority", taskHandler.UpdateTaskPriority)
+
+			r.With(customMiddleware.OrganizationAuthMiddleware(orgService, "create")).
+				Post("/projects/{project_id}/tasks/{task_id}/comments", commentHandler.CreateComment)
+			r.With(customMiddleware.OrganizationAuthMiddleware(orgService, "read")).
+				Get("/projects/{project_id}/tasks/{task_id}/comments", commentHandler.ListComments)
+			r.With(customMiddleware.OrganizationAuthMiddleware(orgService, "update")).
+				Put("/projects/{project_id}/tasks/{task_id}/comments/{comment_id}", commentHandler.UpdateComment)
+			r.With(customMiddleware.OrganizationAuthMiddleware(orgService, "update")).
+				Delete("/projects/{project_id}/tasks/{task_id}/comments/{comment_id}", commentHandler.DeleteComment)
 		})
 	})
 
