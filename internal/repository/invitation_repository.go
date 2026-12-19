@@ -57,7 +57,7 @@ func (r *InvitationRepository) CreateInvitation(
 	ctx context.Context,
 	inv OrganizationInvitation,
 ) (*OrganizationInvitation, error) {
-	tx, err := r.pool.Begin(ctx)
+	tx, err := database.Conn(ctx, r.pool).Begin(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("begin create invitation tx: %w", err)
 	}
@@ -162,7 +162,7 @@ func (r *InvitationRepository) ListInvitations(ctx context.Context, organization
 		ORDER BY created_at DESC, id DESC
 	`
 
-	rows, err := r.pool.Query(ctx, query, organizationID)
+	rows, err := database.Conn(ctx, r.pool).Query(ctx, query, organizationID)
 	if err != nil {
 		return nil, fmt.Errorf("list organization invitations: %w", err)
 	}
@@ -186,7 +186,7 @@ func (r *InvitationRepository) ListInvitations(ctx context.Context, organization
 
 // RevokeInvitation marks a pending invitation as revoked within the specified organization.
 func (r *InvitationRepository) RevokeInvitation(ctx context.Context, organizationID, invitationID string) error {
-	tx, err := r.pool.Begin(ctx)
+	tx, err := database.Conn(ctx, r.pool).Begin(ctx)
 	if err != nil {
 		return fmt.Errorf("begin revoke invitation tx: %w", err)
 	}
@@ -247,7 +247,7 @@ func (r *InvitationRepository) AcceptInvitation(
 	ctx context.Context,
 	tokenHash, userID, userEmail string,
 ) (*OrganizationMember, error) {
-	tx, err := r.pool.Begin(ctx)
+	tx, err := database.Conn(ctx, r.pool).Begin(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("begin accept invitation tx: %w", err)
 	}

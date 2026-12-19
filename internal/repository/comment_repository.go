@@ -7,6 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/jeremiah-x2/teamflow-api/internal/database"
 )
 
 var ErrCommentNotFound = errors.New("comment not found")
@@ -60,7 +61,7 @@ func (r *CommentRepository) CreateComment(ctx context.Context, comment TaskComme
 		INNER JOIN users u ON u.id = i.user_id
 	`
 
-	created, err := scanComment(r.pool.QueryRow(
+	created, err := scanComment(database.Conn(ctx, r.pool).QueryRow(
 		ctx,
 		query,
 		comment.OrganizationID,
@@ -97,7 +98,7 @@ func (r *CommentRepository) GetCommentByID(
 		  AND c.id = $3
 	`
 
-	comment, err := scanComment(r.pool.QueryRow(ctx, query, organizationID, taskID, commentID))
+	comment, err := scanComment(database.Conn(ctx, r.pool).QueryRow(ctx, query, organizationID, taskID, commentID))
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, ErrCommentNotFound
@@ -122,7 +123,7 @@ func (r *CommentRepository) ListComments(
 	`
 
 	var total int
-	if err := r.pool.QueryRow(ctx, countQuery, organizationID, taskID).Scan(&total); err != nil {
+	if err := database.Conn(ctx, r.pool).QueryRow(ctx, countQuery, organizationID, taskID).Scan(&total); err != nil {
 		return nil, 0, fmt.Errorf("count task comments: %w", err)
 	}
 
@@ -148,7 +149,7 @@ func (r *CommentRepository) ListComments(
 		LIMIT $3 OFFSET $4
 	`
 
-	rows, err := r.pool.Query(ctx, listQuery, organizationID, taskID, limit, offset)
+	rows, err := database.Conn(ctx, r.pool).Query(ctx, listQuery, organizationID, taskID, limit, offset)
 	if err != nil {
 		return nil, 0, fmt.Errorf("list task comments: %w", err)
 	}
@@ -197,7 +198,7 @@ func (r *CommentRepository) UpdateComment(
 		INNER JOIN users u ON u.id = up.user_id
 	`
 
-	updated, err := scanComment(r.pool.QueryRow(ctx, query, organizationID, taskID, commentID, content))
+	updated, err := scanComment(database.Conn(ctx, r.pool).QueryRow(ctx, query, organizationID, taskID, commentID, content))
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, ErrCommentNotFound
@@ -220,7 +221,7 @@ func (r *CommentRepository) DeleteComment(
 		  AND id = $3
 	`
 
-	result, err := r.pool.Exec(ctx, query, organizationID, taskID, commentID)
+	result, err := database.Conn(ctx, r.pool).Exec(ctx, query, organizationID, taskID, commentID)
 	if err != nil {
 		return fmt.Errorf("delete task comment: %w", err)
 	}

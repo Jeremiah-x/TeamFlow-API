@@ -39,11 +39,44 @@ func (r *FakeUserRepository) GetUserByEmail(ctx context.Context, email string) (
 		return nil, r.GetUserByEmailErr
 	}
 
-	if email != r.CreatedUser.Email {
+	if r.CreatedUser == nil || email != r.CreatedUser.Email {
 		return nil, pgx.ErrNoRows
 	}
 
 	return r.CreatedUser, nil
+}
+
+func (r *FakeUserRepository) GetUserByID(ctx context.Context, userID string) (*repository.User, error) {
+	if r.GetUserByEmailErr != nil {
+		return nil, r.GetUserByEmailErr
+	}
+	if r.CreatedUser == nil {
+		return nil, pgx.ErrNoRows
+	}
+	return r.CreatedUser, nil
+}
+
+func (r *FakeUserRepository) UpdateUserProfile(ctx context.Context, userID, fullName string) (*repository.User, error) {
+	if r.Err != nil {
+		return nil, r.Err
+	}
+	if r.CreatedUser == nil {
+		return nil, pgx.ErrNoRows
+	}
+	u := *r.CreatedUser
+	u.FullName = fullName
+	r.CreatedUser = &u
+	return &u, nil
+}
+
+func (r *FakeUserRepository) UpdateUserPassword(ctx context.Context, userID, passwordHash string) error {
+	if r.Err != nil {
+		return r.Err
+	}
+	if r.CreatedUser != nil {
+		r.CreatedUser.PasswordHash = passwordHash
+	}
+	return nil
 }
 
 func TestRegisterUser(t *testing.T) {
@@ -354,4 +387,157 @@ func TestLoginUser_InvalidInput(t *testing.T) {
 	if fkRepo.GetUserByEmailCalled != 0 {
 		t.Fatalf("repository layer should not have been called")
 	}
+}
+
+type FakeRefreshTokenRepository struct {
+	StoredHash       string
+	RotatedFromHash  string
+	RotatedToHash    string
+	RevokedHash      string
+	RevokeAllUserID  string
+	RotateReturnUID  string
+	Err              error
+	CreateCalls      int
+	RotateCalls      int
+	RevokeCalls      int
+	RevokeAllCalls   int
+}
+
+func (f *FakeRefreshTokenRepository) CreateRefreshToken(ctx context.Context, userID, tokenHash string, expiresAt time.Time) (*repository.RefreshToken, error) {
+	f.CreateCalls++
+	f.StoredHash = tokenHash
+	if f.Err != nil {
+		return nil, f.Err
+	}
+	return &repository.RefreshToken{TokenHash: tokenHash}, nil
+}
+
+func (f *FakeRefreshTokenRepository) RotateRefreshToken(ctx context.Context, oldTokenHash, newTokenHash string, newExpiresAt time.Time) (string, error) {
+	f.RotateCalls++
+	f.RotatedFromHash = oldTokenHash
+	f.RotatedToHash = newTokenHash
+	if f.Err != nil {
+		return "", f.Err
+	}
+	return f.RotateReturnUID, nil
+}
+
+func (f *FakeRefreshTokenRepository) RevokeRefreshToken(ctx context.Context, tokenHash string) error {
+	f.RevokeCalls++
+	f.RevokedHash = tokenHash
+	return f.Err
+}
+
+func (f *FakeRefreshTokenRepository) RevokeAllUserRefreshTokens(ctx context.Context, userID string) error {
+	f.RevokeAllCalls++
+	f.RevokeAllUserID = userID
+	return f.Err
+}
+
+type fakeUserTxRunner struct {
+	Calls int
+}
+
+func (f *fakeUserTxRunner) RunInTx(ctx context.Context, fn func(ctx context.Context) error) error {
+	f.Calls++
+	return fn(ctx)
+}
+
+func TestUserService_AuthTokensAndProfile(t *testing.T) {
+	ctx := context.Background()
+	const (
+		userID    = "11111111-1111-1111-1111-111111111111"
+		email     = "auth@example.com"
+		password  = "securePassword123"
+		jwtSecret = "test-jwt-secret"
+	)
+
+	pwHash, err := auth.HashPassword(password)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	user := &repository.User{
+		ID:           pgtype.UUID{Bytes: [16]byte{0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11}, Valid: true},
+		Email:        email,
+		PasswordHash: pwHash,
+		FullName:     "Auth User",
+	}
+
+	t.Run("LoginWithTokens issues JWT and stores hashed refresh token", func(t *testing.T) {
+		userRepo := &FakeUserRepository{CreatedUser: user}
+		rtRepo := &FakeRefreshTokenRepository{}
+		srv := NewUserService(userRepo).WithAuth(rtRepo, &fakeUserTxRunner{}, jwtSecret)
+
+		tokens, err := srv.LoginWithTokens(ctx, email, password)
+		if err != nil {
+			t.Fatalf("LoginWithTokens failed: %v", err)
+		}
+		if tokens.AccessToken == "" || tokens.RefreshToken == "" || tokens.TokenType != "Bearer" || tokens.ExpiresIn != 900 {
+			t.Fatalf("unexpected tokens: %+v", tokens)
+		}
+		if rtRepo.StoredHash == "" || rtRepo.StoredHash == tokens.RefreshToken {
+			t.Fatal("refresh token must be stored hashed, never raw")
+		}
+	})
+
+	t.Run("RefreshTokens rotates token and handles reuse revocation", func(t *testing.T) {
+		rtRepo := &FakeRefreshTokenRepository{RotateReturnUID: userID}
+		srv := NewUserService(&FakeUserRepository{}).WithAuth(rtRepo, &fakeUserTxRunner{}, jwtSecret)
+
+		tokens, err := srv.RefreshTokens(ctx, "raw-refresh-token")
+		if err != nil {
+			t.Fatalf("RefreshTokens failed: %v", err)
+		}
+		if tokens.AccessToken == "" || tokens.RefreshToken == "" || rtRepo.RotateCalls != 1 {
+			t.Fatalf("unexpected refresh result: %+v", tokens)
+		}
+
+		rtRepo.Err = repository.ErrRefreshTokenRevoked
+		if _, err := srv.RefreshTokens(ctx, "raw-refresh-token"); !errors.Is(err, ErrRefreshTokenRevoked) {
+			t.Fatalf("expected ErrRefreshTokenRevoked, got %v", err)
+		}
+	})
+
+	t.Run("Logout revokes refresh token hash", func(t *testing.T) {
+		rtRepo := &FakeRefreshTokenRepository{}
+		srv := NewUserService(&FakeUserRepository{}).WithAuth(rtRepo, &fakeUserTxRunner{}, jwtSecret)
+
+		if err := srv.Logout(ctx, "raw-refresh-token"); err != nil {
+			t.Fatalf("Logout failed: %v", err)
+		}
+		if rtRepo.RevokeCalls != 1 || rtRepo.RevokedHash == "raw-refresh-token" {
+			t.Fatal("expected hashed refresh token revocation")
+		}
+	})
+
+	t.Run("UpdateProfile and ChangePassword revoke refresh tokens", func(t *testing.T) {
+		userCopy := *user
+		userRepo := &FakeUserRepository{CreatedUser: &userCopy}
+		rtRepo := &FakeRefreshTokenRepository{}
+		txRunner := &fakeUserTxRunner{}
+		srv := NewUserService(userRepo).WithAuth(rtRepo, txRunner, jwtSecret)
+
+		updated, err := srv.UpdateProfile(ctx, userID, "  Updated Name ")
+		if err != nil || updated.FullName != "Updated Name" {
+			t.Fatalf("UpdateProfile failed: %v %+v", err, updated)
+		}
+
+		// Wrong current password rejected.
+		if err := srv.ChangePassword(ctx, userID, "wrongPassword", "newPassword123"); !errors.Is(err, ErrInvalidCredentials) {
+			t.Fatalf("expected ErrInvalidCredentials, got %v", err)
+		}
+
+		// Valid password change updates hash and revokes all refresh tokens in tx.
+		if err := srv.ChangePassword(ctx, userID, password, "newPassword123"); err != nil {
+			t.Fatalf("ChangePassword failed: %v", err)
+		}
+		if rtRepo.RevokeAllCalls != 1 || rtRepo.RevokeAllUserID != userID || txRunner.Calls != 1 {
+			t.Fatalf("expected transactional refresh token revocation, got calls=%d tx=%d", rtRepo.RevokeAllCalls, txRunner.Calls)
+		}
+		ok, err := auth.VerifyPassword("newPassword123", userRepo.CreatedUser.PasswordHash)
+		if err != nil || !ok {
+			t.Fatalf("expected new password hash to verify")
+		}
+	})
 }

@@ -58,9 +58,11 @@ type InviteMemberResult struct {
 }
 
 type InvitationService struct {
-	invRepo    InvitationRepository
-	userReader InvitationUserReader
-	orgReader  InvitationOrgReader
+	invRepo          InvitationRepository
+	userReader       InvitationUserReader
+	orgReader        InvitationOrgReader
+	txRunner         TxRunner
+	activityRecorder ActivityRecorder
 }
 
 func NewInvitationService(
@@ -73,6 +75,12 @@ func NewInvitationService(
 		userReader: userReader,
 		orgReader:  orgReader,
 	}
+}
+
+func (s *InvitationService) WithActivity(txRunner TxRunner, recorder ActivityRecorder) *InvitationService {
+	s.txRunner = txRunner
+	s.activityRecorder = recorder
+	return s
 }
 
 func generateSecureToken() (rawToken string, tokenHash string, err error) {
@@ -146,23 +154,35 @@ func (s *InvitationService) InviteMember(
 	}
 
 	expiresAt := time.Now().UTC().Add(DefaultInvitationTTL)
-	created, err := s.invRepo.CreateInvitation(ctx, repository.OrganizationInvitation{
-		OrganizationID: orgUUID,
-		Email:          email,
-		Role:           role,
-		TokenHash:      tokenHash,
-		InvitedBy:      actorUUID,
-		ExpiresAt:      pgtype.Timestamptz{Time: expiresAt, Valid: true},
+	var created *repository.OrganizationInvitation
+	err = runInTx(ctx, s.txRunner, func(txCtx context.Context) error {
+		var err error
+		created, err = s.invRepo.CreateInvitation(txCtx, repository.OrganizationInvitation{
+			OrganizationID: orgUUID,
+			Email:          email,
+			Role:           role,
+			TokenHash:      tokenHash,
+			InvitedBy:      actorUUID,
+			ExpiresAt:      pgtype.Timestamptz{Time: expiresAt, Valid: true},
+		})
+		if err != nil {
+			switch {
+			case errors.Is(err, repository.ErrAlreadyOrganizationMember):
+				return ErrAlreadyOrganizationMember
+			case errors.Is(err, repository.ErrInvitationAlreadyExists):
+				return ErrInvitationAlreadyExists
+			default:
+				return fmt.Errorf("create invitation: %w", err)
+			}
+		}
+
+		return recordActivity(txCtx, s.activityRecorder, orgUUID, actorUUID.String(), "invitation", created.ID, "member.invited", map[string]any{
+			"email": created.Email,
+			"role":  created.Role,
+		})
 	})
 	if err != nil {
-		switch {
-		case errors.Is(err, repository.ErrAlreadyOrganizationMember):
-			return nil, ErrAlreadyOrganizationMember
-		case errors.Is(err, repository.ErrInvitationAlreadyExists):
-			return nil, ErrInvitationAlreadyExists
-		default:
-			return nil, fmt.Errorf("create invitation: %w", err)
-		}
+		return nil, err
 	}
 
 	return &InviteMemberResult{
@@ -221,20 +241,22 @@ func (s *InvitationService) RevokeInvitation(
 		return err
 	}
 
-	if err := s.invRepo.RevokeInvitation(ctx, orgUUID.String(), invUUID.String()); err != nil {
-		switch {
-		case errors.Is(err, repository.ErrInvitationNotFound):
-			return ErrInvitationNotFound
-		case errors.Is(err, repository.ErrInvitationAlreadyAccepted):
-			return ErrInvitationAlreadyAccepted
-		case errors.Is(err, repository.ErrInvitationRevoked):
-			return ErrInvitationRevoked
-		default:
-			return fmt.Errorf("revoke invitation: %w", err)
+	return runInTx(ctx, s.txRunner, func(txCtx context.Context) error {
+		if err := s.invRepo.RevokeInvitation(txCtx, orgUUID.String(), invUUID.String()); err != nil {
+			switch {
+			case errors.Is(err, repository.ErrInvitationNotFound):
+				return ErrInvitationNotFound
+			case errors.Is(err, repository.ErrInvitationAlreadyAccepted):
+				return ErrInvitationAlreadyAccepted
+			case errors.Is(err, repository.ErrInvitationRevoked):
+				return ErrInvitationRevoked
+			default:
+				return fmt.Errorf("revoke invitation: %w", err)
+			}
 		}
-	}
 
-	return nil
+		return recordActivity(txCtx, s.activityRecorder, orgUUID, actorUUID.String(), "invitation", invUUID, "invitation.revoked", nil)
+	})
 }
 
 func (s *InvitationService) AcceptInvitation(
@@ -260,24 +282,35 @@ func (s *InvitationService) AcceptInvitation(
 	}
 
 	tokenHash := hashInvitationToken(rawToken)
-	member, err := s.invRepo.AcceptInvitation(ctx, tokenHash, user.ID.String(), user.Email)
-	if err != nil {
-		switch {
-		case errors.Is(err, repository.ErrInvitationNotFound):
-			return nil, ErrInvitationNotFound
-		case errors.Is(err, repository.ErrInvitationRevoked):
-			return nil, ErrInvitationRevoked
-		case errors.Is(err, repository.ErrInvitationAlreadyAccepted):
-			return nil, ErrInvitationAlreadyAccepted
-		case errors.Is(err, repository.ErrInvitationExpired):
-			return nil, ErrInvitationExpired
-		case errors.Is(err, repository.ErrInvitationEmailMismatch):
-			return nil, ErrInvitationEmailMismatch
-		case errors.Is(err, repository.ErrAlreadyOrganizationMember):
-			return nil, ErrAlreadyOrganizationMember
-		default:
-			return nil, fmt.Errorf("accept invitation: %w", err)
+	var member *repository.OrganizationMember
+	err = runInTx(ctx, s.txRunner, func(txCtx context.Context) error {
+		var err error
+		member, err = s.invRepo.AcceptInvitation(txCtx, tokenHash, user.ID.String(), user.Email)
+		if err != nil {
+			switch {
+			case errors.Is(err, repository.ErrInvitationNotFound):
+				return ErrInvitationNotFound
+			case errors.Is(err, repository.ErrInvitationRevoked):
+				return ErrInvitationRevoked
+			case errors.Is(err, repository.ErrInvitationAlreadyAccepted):
+				return ErrInvitationAlreadyAccepted
+			case errors.Is(err, repository.ErrInvitationExpired):
+				return ErrInvitationExpired
+			case errors.Is(err, repository.ErrInvitationEmailMismatch):
+				return ErrInvitationEmailMismatch
+			case errors.Is(err, repository.ErrAlreadyOrganizationMember):
+				return ErrAlreadyOrganizationMember
+			default:
+				return fmt.Errorf("accept invitation: %w", err)
+			}
 		}
+
+		return recordActivity(txCtx, s.activityRecorder, member.OrganizationID, user.ID.String(), "member", member.UserID, "member.joined", map[string]any{
+			"role": member.Role,
+		})
+	})
+	if err != nil {
+		return nil, err
 	}
 
 	return member, nil

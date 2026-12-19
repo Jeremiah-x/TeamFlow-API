@@ -48,13 +48,21 @@ type OrganizationRepository interface {
 }
 
 type OrganizationService struct {
-	repo OrganizationRepository
+	repo             OrganizationRepository
+	txRunner         TxRunner
+	activityRecorder ActivityRecorder
 }
 
 func NewOrganizationService(repo OrganizationRepository) *OrganizationService {
 	return &OrganizationService{
 		repo: repo,
 	}
+}
+
+func (s *OrganizationService) WithActivity(txRunner TxRunner, recorder ActivityRecorder) *OrganizationService {
+	s.txRunner = txRunner
+	s.activityRecorder = recorder
+	return s
 }
 
 func (s *OrganizationService) AuthorizeAction(ctx context.Context, userID, organizationID, action string) error {
@@ -110,15 +118,27 @@ func (s *OrganizationService) CreateOrganization(
 		return nil, ErrInvalidOrganizationSlug
 	}
 
-	org, err := s.repo.CreateOrganizationWithAdmin(ctx, repository.Organization{
-		Name: name,
-		Slug: slug,
-	}, userUUID.String())
-	if err != nil {
-		if database.IsUniqueViolation(err) {
-			return nil, ErrOrganizationSlugExists
+	var org *repository.Organization
+	err = runInTx(ctx, s.txRunner, func(txCtx context.Context) error {
+		var err error
+		org, err = s.repo.CreateOrganizationWithAdmin(txCtx, repository.Organization{
+			Name: name,
+			Slug: slug,
+		}, userUUID.String())
+		if err != nil {
+			if database.IsUniqueViolation(err) {
+				return ErrOrganizationSlugExists
+			}
+			return fmt.Errorf("create organization: %w", err)
 		}
-		return nil, fmt.Errorf("create organization: %w", err)
+
+		return recordActivity(txCtx, s.activityRecorder, org.ID, userUUID.String(), "organization", org.ID, "organization.created", map[string]any{
+			"name": org.Name,
+			"slug": org.Slug,
+		})
+	})
+	if err != nil {
+		return nil, err
 	}
 
 	return org, nil
@@ -183,15 +203,27 @@ func (s *OrganizationService) UpdateOrganization(
 		slugSet = true
 	}
 
-	org, err := s.repo.UpdateOrganization(ctx, orgUUID.String(), name, slugSet, slugVal)
+	var org *repository.Organization
+	err = runInTx(ctx, s.txRunner, func(txCtx context.Context) error {
+		var err error
+		org, err = s.repo.UpdateOrganization(txCtx, orgUUID.String(), name, slugSet, slugVal)
+		if err != nil {
+			if errors.Is(err, repository.ErrOrganizationNotFound) {
+				return ErrOrganizationNotFound
+			}
+			if database.IsUniqueViolation(err) {
+				return ErrOrganizationSlugExists
+			}
+			return fmt.Errorf("update organization: %w", err)
+		}
+
+		return recordActivity(txCtx, s.activityRecorder, org.ID, "", "organization", org.ID, "organization.updated", map[string]any{
+			"name": org.Name,
+			"slug": org.Slug,
+		})
+	})
 	if err != nil {
-		if errors.Is(err, repository.ErrOrganizationNotFound) {
-			return nil, ErrOrganizationNotFound
-		}
-		if database.IsUniqueViolation(err) {
-			return nil, ErrOrganizationSlugExists
-		}
-		return nil, fmt.Errorf("update organization: %w", err)
+		return nil, err
 	}
 
 	return org, nil
@@ -285,24 +317,36 @@ func (s *OrganizationService) UpdateMemberRole(
 		return nil, ErrInsufficientPermissions
 	}
 
-	updated, err := s.repo.UpdateMemberRole(ctx, orgUUID.String(), targetUUID.String(), role)
-	if err != nil {
-		switch {
-		case errors.Is(err, repository.ErrOrganizationNotFound):
-			return nil, ErrOrganizationNotFound
-		case errors.Is(err, repository.ErrMembershipNotFound):
-			return nil, ErrMembershipNotFound
-		case errors.Is(err, repository.ErrLastAdmin):
-			return nil, ErrLastAdmin
-		default:
-			return nil, fmt.Errorf("update member role: %w", err)
+	var updated *repository.OrganizationMember
+	err = runInTx(ctx, s.txRunner, func(txCtx context.Context) error {
+		var err error
+		updated, err = s.repo.UpdateMemberRole(txCtx, orgUUID.String(), targetUUID.String(), role)
+		if err != nil {
+			switch {
+			case errors.Is(err, repository.ErrOrganizationNotFound):
+				return ErrOrganizationNotFound
+			case errors.Is(err, repository.ErrMembershipNotFound):
+				return ErrMembershipNotFound
+			case errors.Is(err, repository.ErrLastAdmin):
+				return ErrLastAdmin
+			default:
+				return fmt.Errorf("update member role: %w", err)
+			}
 		}
+
+		return recordActivity(txCtx, s.activityRecorder, orgUUID, actorUUID.String(), "member", targetUUID, "member.role_updated", map[string]any{
+			"user_id": targetUUID.String(),
+			"role":    role,
+		})
+	})
+	if err != nil {
+		return nil, err
 	}
 
 	return updated, nil
 }
 
-func (s *OrganizationService) RemoveMember(ctx context.Context, organizationID, targetUserID string) error {
+func (s *OrganizationService) removeMemberWithAction(ctx context.Context, organizationID, actorUserID, targetUserID, action string) error {
 	orgUUID, err := parseUUIDString(organizationID, ErrInvalidOrganizationID)
 	if err != nil {
 		return err
@@ -313,22 +357,30 @@ func (s *OrganizationService) RemoveMember(ctx context.Context, organizationID, 
 		return err
 	}
 
-	if err := s.repo.RemoveMember(ctx, orgUUID.String(), targetUUID.String()); err != nil {
-		switch {
-		case errors.Is(err, repository.ErrOrganizationNotFound):
-			return ErrOrganizationNotFound
-		case errors.Is(err, repository.ErrMembershipNotFound):
-			return ErrMembershipNotFound
-		case errors.Is(err, repository.ErrLastAdmin):
-			return ErrLastAdmin
-		default:
-			return fmt.Errorf("remove member: %w", err)
+	return runInTx(ctx, s.txRunner, func(txCtx context.Context) error {
+		if err := s.repo.RemoveMember(txCtx, orgUUID.String(), targetUUID.String()); err != nil {
+			switch {
+			case errors.Is(err, repository.ErrOrganizationNotFound):
+				return ErrOrganizationNotFound
+			case errors.Is(err, repository.ErrMembershipNotFound):
+				return ErrMembershipNotFound
+			case errors.Is(err, repository.ErrLastAdmin):
+				return ErrLastAdmin
+			default:
+				return fmt.Errorf("remove member: %w", err)
+			}
 		}
-	}
 
-	return nil
+		return recordActivity(txCtx, s.activityRecorder, orgUUID, actorUserID, "member", targetUUID, action, map[string]any{
+			"user_id": targetUUID.String(),
+		})
+	})
+}
+
+func (s *OrganizationService) RemoveMember(ctx context.Context, organizationID, targetUserID string) error {
+	return s.removeMemberWithAction(ctx, organizationID, "", targetUserID, "member.removed")
 }
 
 func (s *OrganizationService) LeaveOrganization(ctx context.Context, actorUserID, organizationID string) error {
-	return s.RemoveMember(ctx, organizationID, actorUserID)
+	return s.removeMemberWithAction(ctx, organizationID, actorUserID, actorUserID, "member.left")
 }

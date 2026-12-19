@@ -45,37 +45,56 @@ func run() error {
 	}
 	defer pool.Close()
 
+	txManager := database.NewTxManager(pool)
+	activityRepository := repository.NewActivityRepository(pool)
+
 	// User dependencies
 	userRepository := repository.NewUserRepository(pool)
-	userService := service.NewUserService(userRepository)
+	refreshTokenRepository := repository.NewRefreshTokenRepository(pool)
+	userService := service.NewUserService(userRepository).WithAuth(refreshTokenRepository, txManager, cfg.JWTSecret)
 	authHandler := handler.NewAuthHandler(userService)
 
 	//Organization dependencies
 	organizationRepository := repository.NewOrganizationRepository(pool)
-	organizationService := service.NewOrganizationService(organizationRepository)
+	organizationService := service.NewOrganizationService(organizationRepository).WithActivity(txManager, activityRepository)
 	organizationHandler := handler.NewOrganizationHandler(organizationService)
 
 	// invitation dependencies
 	invitationRepository := repository.NewInvitationRepository(pool)
-	invitationService := service.NewInvitationService(invitationRepository, userRepository, organizationRepository)
+	invitationService := service.NewInvitationService(invitationRepository, userRepository, organizationRepository).WithActivity(txManager, activityRepository)
 	invitationHandler := handler.NewInvitationHandler(invitationService)
 
 	// project dependencies
 	projectRepository := repository.NewProjectRepository(pool)
-	projectService := service.NewProjectService(projectRepository)
+	projectService := service.NewProjectService(projectRepository).WithActivity(txManager, activityRepository)
 	projectHandler := handler.NewProjectHandler(projectService)
 
 	// task dependencies
 	taskRepository := repository.NewTaskRepository(pool)
-	taskService := service.NewTaskService(taskRepository, projectRepository, organizationRepository)
+	taskService := service.NewTaskService(taskRepository, projectRepository, organizationRepository).WithActivity(txManager, activityRepository)
 	taskHandler := handler.NewTaskHandler(taskService)
 
 	// comment dependencies
 	commentRepository := repository.NewCommentRepository(pool)
-	commentService := service.NewCommentService(commentRepository, taskRepository, organizationRepository)
+	commentService := service.NewCommentService(commentRepository, taskRepository, organizationRepository).WithActivity(txManager, activityRepository)
 	commentHandler := handler.NewCommentHandler(commentService)
 
-	router := server.NewRouter(pool, authHandler, organizationHandler, invitationHandler, projectHandler, taskHandler, commentHandler, organizationService, "jwtSecret")
+	// activity dependencies
+	activityService := service.NewActivityService(activityRepository, projectRepository, taskRepository)
+	activityHandler := handler.NewActivityHandler(activityService)
+
+	router := server.NewRouter(
+		pool,
+		authHandler,
+		organizationHandler,
+		invitationHandler,
+		projectHandler,
+		taskHandler,
+		commentHandler,
+		activityHandler,
+		organizationService,
+		cfg.JWTSecret,
+	)
 	addr := ":" + cfg.Port
 
 	srv := &http.Server{

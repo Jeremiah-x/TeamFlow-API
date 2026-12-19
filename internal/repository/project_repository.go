@@ -7,6 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/jeremiah-x2/teamflow-api/internal/database"
 )
 
 var ErrProjectNotFound = errors.New("project not found")
@@ -26,7 +27,7 @@ func (r *ProjectRepository) CreateProject(ctx context.Context, project Project) 
 		INSERT INTO projects (organization_id, name, description) VALUES ($1, $2, $3) RETURNING id, created_at, updated_at
 	`
 
-	err := r.pool.QueryRow(ctx, query, project.OrganizationID, project.Name, project.Description).Scan(&project.ID, &project.CreatedAt, &project.UpdatedAt)
+	err := database.Conn(ctx, r.pool).QueryRow(ctx, query, project.OrganizationID, project.Name, project.Description).Scan(&project.ID, &project.CreatedAt, &project.UpdatedAt)
 
 	if err != nil {
 		return nil, fmt.Errorf("error creating project: %w", err)
@@ -42,7 +43,7 @@ func (r *ProjectRepository) GetProjectByID(ctx context.Context, organizationID, 
 		SELECT id, organization_id, name, description, created_at, updated_at FROM projects WHERE organization_id = $1 AND id = $2
 	`
 
-	err := r.pool.QueryRow(
+	err := database.Conn(ctx, r.pool).QueryRow(
 		ctx,
 		query,
 		organizationID,
@@ -69,7 +70,7 @@ func (r *ProjectRepository) GetProjectByID(ctx context.Context, organizationID, 
 func (r *ProjectRepository) ListProjects(ctx context.Context, organizationID string) ([]Project, error) {
 	query := `SELECT id, organization_id, name, description, created_at, updated_at FROM projects WHERE organization_id = $1 ORDER BY created_at DESC`
 
-	rows, err := r.pool.Query(ctx, query, organizationID)
+	rows, err := database.Conn(ctx, r.pool).Query(ctx, query, organizationID)
 
 	if err != nil {
 		return nil, fmt.Errorf("error getting projects: %w", err)
@@ -114,7 +115,7 @@ func (r *ProjectRepository) UpdateProject(
 
 	var project Project
 
-	err := r.pool.QueryRow(
+	err := database.Conn(ctx, r.pool).QueryRow(
 		ctx,
 		query,
 		name,
@@ -150,7 +151,7 @@ func (r *ProjectRepository) DeleteProject(
 		WHERE organization_id = $1 AND id = $2
 	`
 
-	result, err := r.pool.Exec(
+	result, err := database.Conn(ctx, r.pool).Exec(
 		ctx,
 		query,
 		organizationID,

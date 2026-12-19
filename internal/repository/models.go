@@ -60,3 +60,25 @@ type TaskComment struct {
 	CreatedAt      pgtype.Timestamptz
 	UpdatedAt      pgtype.Timestamptz
 }
+
+type OrganizationActivity struct {
+	ID             pgtype.UUID
+	OrganizationID pgtype.UUID
+	ActorID        pgtype.UUID
+	ActorName      string
+	EntityType     string
+	EntityID       pgtype.UUID
+	Action         string
+	Metadata       []byte
+	CreatedAt      pgtype.Timestamptz
+}
+
+type RefreshToken struct {
+	ID         pgtype.UUID
+	UserID     pgtype.UUID
+	TokenHash  string
+	ExpiresAt  pgtype.Timestamptz
+	RevokedAt  pgtype.Timestamptz
+	ReplacedBy pgtype.UUID
+	CreatedAt  pgtype.Timestamptz
+}

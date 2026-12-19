@@ -209,6 +209,7 @@ func TestOrganizationMiddlewareChain(t *testing.T) {
 				projHandler,
 				&handler.TaskHandler{},
 				&handler.CommentHandler{},
+				&handler.ActivityHandler{},
 				&fakeAuthorizer,
 				testJWTSecret,
 			)
@@ -428,6 +429,7 @@ func TestProjectMutationMiddlewareChain(t *testing.T) {
 						projHandler,
 						&handler.TaskHandler{},
 						&handler.CommentHandler{},
+						&handler.ActivityHandler{},
 						fakeAuthorizer,
 						testJWTSecret,
 					)
@@ -811,6 +813,7 @@ func TestTaskMiddlewareChain(t *testing.T) {
 						handler.NewProjectHandler(&FakeProjectService{}),
 						handler.NewTaskHandler(fakeTaskSvc),
 						&handler.CommentHandler{},
+						&handler.ActivityHandler{},
 						fakeAuth,
 						testJWTSecret,
 					)
@@ -1085,6 +1088,7 @@ func TestOrganizationAndMembershipMiddlewareChain(t *testing.T) {
 						handler.NewProjectHandler(&FakeProjectService{}),
 						&handler.TaskHandler{},
 						&handler.CommentHandler{},
+						&handler.ActivityHandler{},
 						fakeAuth,
 						testJWTSecret,
 					)
@@ -1254,6 +1258,7 @@ func TestInvitationMiddlewareChain(t *testing.T) {
 						handler.NewProjectHandler(&FakeProjectService{}),
 						&handler.TaskHandler{},
 						&handler.CommentHandler{},
+						&handler.ActivityHandler{},
 						fakeAuth,
 						testJWTSecret,
 					)
@@ -1387,6 +1392,7 @@ func TestCommentMiddlewareChain(t *testing.T) {
 						handler.NewProjectHandler(&FakeProjectService{}),
 						&handler.TaskHandler{},
 						handler.NewCommentHandler(fakeSvc),
+						&handler.ActivityHandler{},
 						fakeAuth,
 						testJWTSecret,
 					)
@@ -1423,5 +1429,245 @@ func TestCommentMiddlewareChain(t *testing.T) {
 				})
 			}
 		})
+	}
+}
+
+type FakeRouterActivityService struct {
+	Result     *service.ActivityListResult
+	TotalCalls int
+}
+
+func (f *FakeRouterActivityService) ListOrganizationActivities(ctx context.Context, input service.ListActivitiesInput) (*service.ActivityListResult, error) {
+	f.TotalCalls++
+	return f.Result, nil
+}
+
+func (f *FakeRouterActivityService) ListProjectActivities(ctx context.Context, organizationID, projectID string, limitPtr, offsetPtr *int) (*service.ActivityListResult, error) {
+	f.TotalCalls++
+	return f.Result, nil
+}
+
+func (f *FakeRouterActivityService) ListTaskActivities(ctx context.Context, organizationID, projectID, taskID string, limitPtr, offsetPtr *int) (*service.ActivityListResult, error) {
+	f.TotalCalls++
+	return f.Result, nil
+}
+
+func TestActivityMiddlewareChain(t *testing.T) {
+	const (
+		projID = "22222222-2222-2222-2222-222222222222"
+		taskID = "33333333-3333-3333-3333-333333333333"
+	)
+
+	paths := []struct {
+		name string
+		path string
+	}{
+		{"list organization activities", "/organizations/" + testOrgID + "/activities"},
+		{"list project activities", "/organizations/" + testOrgID + "/projects/" + projID + "/activities"},
+		{"list task activities", "/organizations/" + testOrgID + "/projects/" + projID + "/tasks/" + taskID + "/activities"},
+	}
+
+	sampleAct := repository.OrganizationActivity{
+		ID:             pgtype.UUID{Bytes: [16]byte{0x77}, Valid: true},
+		OrganizationID: pgtype.UUID{Bytes: [16]byte{0x67}, Valid: true},
+		EntityType:     "task",
+		EntityID:       pgtype.UUID{Bytes: [16]byte{0x33}, Valid: true},
+		Action:         "task.created",
+		Metadata:       []byte(`{}`),
+	}
+
+	for _, p := range paths {
+		t.Run(p.name, func(t *testing.T) {
+			cases := []struct {
+				name          string
+				token         string
+				authorizerErr error
+				wantStatus    int
+				wantAuthCalls int
+				wantSvcCalls  int
+			}{
+				{name: "missing JWT", wantStatus: http.StatusUnauthorized},
+				{name: "invalid JWT", token: "invalid", wantStatus: http.StatusUnauthorized},
+				{name: "forbidden", token: "valid", authorizerErr: service.ErrInsufficientPermissions, wantStatus: http.StatusForbidden, wantAuthCalls: 1},
+				{name: "success", token: "valid", wantStatus: http.StatusOK, wantAuthCalls: 1, wantSvcCalls: 1},
+			}
+
+			for _, tc := range cases {
+				t.Run(tc.name, func(t *testing.T) {
+					fakeAuth := &FakeOrganizationAuthorizer{Err: tc.authorizerErr}
+					fakeSvc := &FakeRouterActivityService{
+						Result: &service.ActivityListResult{
+							Activities: []repository.OrganizationActivity{sampleAct},
+							Limit:      20,
+							Total:      1,
+						},
+					}
+
+					r := server.NewRouter(
+						&FakePinger{},
+						&handler.AuthHandler{},
+						&handler.OrganizationHandler{},
+						&handler.InvitationHandler{},
+						handler.NewProjectHandler(&FakeProjectService{}),
+						&handler.TaskHandler{},
+						&handler.CommentHandler{},
+						handler.NewActivityHandler(fakeSvc),
+						fakeAuth,
+						testJWTSecret,
+					)
+
+					req := httptest.NewRequest(http.MethodGet, p.path, nil)
+					if tc.token == "valid" {
+						tok, err := auth.GenerateAccessToken(testUserID, testJWTSecret)
+						if err != nil {
+							t.Fatal(err)
+						}
+						req.Header.Set("Authorization", "Bearer "+tok)
+					} else if tc.token == "invalid" {
+						req.Header.Set("Authorization", "Bearer invalid")
+					}
+
+					rec := httptest.NewRecorder()
+					r.ServeHTTP(rec, req)
+
+					if rec.Code != tc.wantStatus {
+						t.Fatalf("expected %d, got %d (%s)", tc.wantStatus, rec.Code, rec.Body.String())
+					}
+					if fakeAuth.CallCount != tc.wantAuthCalls {
+						t.Fatalf("expected %d auth calls, got %d", tc.wantAuthCalls, fakeAuth.CallCount)
+					}
+					if tc.wantAuthCalls == 1 && fakeAuth.Action != "read" {
+						t.Errorf("expected read action, got %q", fakeAuth.Action)
+					}
+					if fakeSvc.TotalCalls != tc.wantSvcCalls {
+						t.Fatalf("expected %d service calls, got %d", tc.wantSvcCalls, fakeSvc.TotalCalls)
+					}
+				})
+			}
+		})
+	}
+}
+
+type FakeRouterUserService struct {
+	User         *repository.User
+	Tokens       *service.AuthTokens
+	LoginCalls   int
+	RefreshCalls int
+	LogoutCalls  int
+	ProfileCalls int
+	UpdateCalls  int
+	PassCalls    int
+}
+
+func (f *FakeRouterUserService) RegisterUser(ctx context.Context, email, password, fullName string) (*repository.User, error) {
+	return f.User, nil
+}
+
+func (f *FakeRouterUserService) LoginWithTokens(ctx context.Context, email, password string) (*service.AuthTokens, error) {
+	f.LoginCalls++
+	return f.Tokens, nil
+}
+
+func (f *FakeRouterUserService) RefreshTokens(ctx context.Context, rawRefreshToken string) (*service.AuthTokens, error) {
+	f.RefreshCalls++
+	return f.Tokens, nil
+}
+
+func (f *FakeRouterUserService) Logout(ctx context.Context, rawRefreshToken string) error {
+	f.LogoutCalls++
+	return nil
+}
+
+func (f *FakeRouterUserService) GetProfile(ctx context.Context, userID string) (*repository.User, error) {
+	f.ProfileCalls++
+	return f.User, nil
+}
+
+func (f *FakeRouterUserService) UpdateProfile(ctx context.Context, userID, fullName string) (*repository.User, error) {
+	f.UpdateCalls++
+	return f.User, nil
+}
+
+func (f *FakeRouterUserService) ChangePassword(ctx context.Context, userID, currentPassword, newPassword string) error {
+	f.PassCalls++
+	return nil
+}
+
+func TestAuthAndProfileMiddlewareChain(t *testing.T) {
+	fakeUserSvc := &FakeRouterUserService{
+		User: &repository.User{
+			ID:       pgtype.UUID{Bytes: [16]byte{0x3b}, Valid: true},
+			Email:    "user@example.com",
+			FullName: "User",
+		},
+		Tokens: &service.AuthTokens{
+			AccessToken:  "access",
+			RefreshToken: "refresh",
+			TokenType:    "Bearer",
+			ExpiresIn:    900,
+		},
+	}
+
+	r := server.NewRouter(
+		&FakePinger{},
+		handler.NewAuthHandler(fakeUserSvc),
+		&handler.OrganizationHandler{},
+		&handler.InvitationHandler{},
+		handler.NewProjectHandler(&FakeProjectService{}),
+		&handler.TaskHandler{},
+		&handler.CommentHandler{},
+		&handler.ActivityHandler{},
+		&FakeOrganizationAuthorizer{},
+		testJWTSecret,
+	)
+
+	tok, err := auth.GenerateAccessToken(testUserID, testJWTSecret)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Public auth routes succeed without JWT
+	for _, tc := range []struct {
+		path   string
+		body   string
+		status int
+	}{
+		{"/auth/login", `{"email":"user@example.com","password":"password123"}`, http.StatusOK},
+		{"/auth/refresh", `{"refresh_token":"refresh"}`, http.StatusOK},
+		{"/auth/logout", `{"refresh_token":"refresh"}`, http.StatusNoContent},
+	} {
+		req := httptest.NewRequest(http.MethodPost, tc.path, strings.NewReader(tc.body))
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, req)
+		if rec.Code != tc.status {
+			t.Fatalf("%s: expected %d, got %d (%s)", tc.path, tc.status, rec.Code, rec.Body.String())
+		}
+	}
+
+	// Protected profile routes reject missing/invalid JWT and succeed with valid JWT
+	for _, tc := range []struct {
+		method string
+		path   string
+		body   string
+		status int
+	}{
+		{http.MethodGet, "/profile", "", http.StatusOK},
+		{http.MethodPut, "/profile", `{"full_name":"Updated"}`, http.StatusOK},
+		{http.MethodPut, "/profile/password", `{"current_password":"old","new_password":"newPassword123"}`, http.StatusNoContent},
+	} {
+		reqNoAuth := httptest.NewRequest(tc.method, tc.path, strings.NewReader(tc.body))
+		recNoAuth := httptest.NewRecorder()
+		r.ServeHTTP(recNoAuth, reqNoAuth)
+		if recNoAuth.Code != http.StatusUnauthorized {
+			t.Fatalf("%s %s without JWT: expected 401, got %d", tc.method, tc.path, recNoAuth.Code)
+		}
+
+		reqAuth := httptest.NewRequest(tc.method, tc.path, strings.NewReader(tc.body))
+		reqAuth.Header.Set("Authorization", "Bearer "+tok)
+		recAuth := httptest.NewRecorder()
+		r.ServeHTTP(recAuth, reqAuth)
+		if recAuth.Code != tc.status {
+			t.Fatalf("%s %s with JWT: expected %d, got %d (%s)", tc.method, tc.path, tc.status, recAuth.Code, recAuth.Body.String())
+		}
 	}
 }

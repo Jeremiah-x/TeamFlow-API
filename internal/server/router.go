@@ -28,6 +28,7 @@ func NewRouter(
 	projectHandler *handler.ProjectHandler,
 	taskHandler *handler.TaskHandler,
 	commentHandler *handler.CommentHandler,
+	activityHandler *handler.ActivityHandler,
 	orgService customMiddleware.OrganizationAuthorizer,
 	jwtSecret string,
 ) http.Handler {
@@ -44,11 +45,16 @@ func NewRouter(
 	r.Get("/slow", s.slowHandler)
 
 	r.Post("/auth/register", authHandler.Register)
+	r.Post("/auth/login", authHandler.Login)
+	r.Post("/auth/refresh", authHandler.Refresh)
+	r.Post("/auth/logout", authHandler.Logout)
 
 	r.Group(func(r chi.Router) {
 		r.Use(customMiddleware.AuthMiddleware(jwtSecret))
 
 		r.Get("/profile", authHandler.Profile)
+		r.Put("/profile", authHandler.UpdateProfile)
+		r.Put("/profile/password", authHandler.ChangePassword)
 
 		r.Post("/organizations", organizationHandler.CreateOrganization)
 		r.Get("/organizations", organizationHandler.ListOrganizations)
@@ -122,6 +128,13 @@ func NewRouter(
 				Put("/projects/{project_id}/tasks/{task_id}/comments/{comment_id}", commentHandler.UpdateComment)
 			r.With(customMiddleware.OrganizationAuthMiddleware(orgService, "update")).
 				Delete("/projects/{project_id}/tasks/{task_id}/comments/{comment_id}", commentHandler.DeleteComment)
+
+			r.With(customMiddleware.OrganizationAuthMiddleware(orgService, "read")).
+				Get("/activities", activityHandler.ListOrganizationActivities)
+			r.With(customMiddleware.OrganizationAuthMiddleware(orgService, "read")).
+				Get("/projects/{project_id}/activities", activityHandler.ListProjectActivities)
+			r.With(customMiddleware.OrganizationAuthMiddleware(orgService, "read")).
+				Get("/projects/{project_id}/tasks/{task_id}/activities", activityHandler.ListTaskActivities)
 		})
 	})
 

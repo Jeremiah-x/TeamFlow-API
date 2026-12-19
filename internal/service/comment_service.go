@@ -44,9 +44,11 @@ type CommentListResult struct {
 }
 
 type CommentService struct {
-	commentRepo CommentRepository
-	taskReader  CommentTaskReader
-	orgReader   CommentOrgReader
+	commentRepo      CommentRepository
+	taskReader       CommentTaskReader
+	orgReader        CommentOrgReader
+	txRunner         TxRunner
+	activityRecorder ActivityRecorder
 }
 
 func NewCommentService(
@@ -59,6 +61,12 @@ func NewCommentService(
 		taskReader:  taskReader,
 		orgReader:   orgReader,
 	}
+}
+
+func (s *CommentService) WithActivity(txRunner TxRunner, recorder ActivityRecorder) *CommentService {
+	s.txRunner = txRunner
+	s.activityRecorder = recorder
+	return s
 }
 
 func (s *CommentService) verifyTaskScope(ctx context.Context, organizationID, projectID, taskID string) error {
@@ -127,14 +135,26 @@ func (s *CommentService) CreateComment(
 		return nil, err
 	}
 
-	created, err := s.commentRepo.CreateComment(ctx, repository.TaskComment{
-		OrganizationID: orgUUID,
-		TaskID:         taskUUID,
-		UserID:         actorUUID,
-		Content:        content,
+	var created *repository.TaskComment
+	err = runInTx(ctx, s.txRunner, func(txCtx context.Context) error {
+		var err error
+		created, err = s.commentRepo.CreateComment(txCtx, repository.TaskComment{
+			OrganizationID: orgUUID,
+			TaskID:         taskUUID,
+			UserID:         actorUUID,
+			Content:        content,
+		})
+		if err != nil {
+			return fmt.Errorf("create comment: %w", err)
+		}
+
+		return recordActivity(txCtx, s.activityRecorder, orgUUID, actorUUID.String(), "comment", created.ID, "comment.added", map[string]any{
+			"project_id": projUUID.String(),
+			"task_id":    taskUUID.String(),
+		})
 	})
 	if err != nil {
-		return nil, fmt.Errorf("create comment: %w", err)
+		return nil, err
 	}
 
 	return created, nil
@@ -243,12 +263,24 @@ func (s *CommentService) UpdateComment(
 		return nil, err
 	}
 
-	updated, err := s.commentRepo.UpdateComment(ctx, orgUUID.String(), taskUUID.String(), commentUUID.String(), content)
-	if err != nil {
-		if errors.Is(err, repository.ErrCommentNotFound) {
-			return nil, ErrCommentNotFound
+	var updated *repository.TaskComment
+	err = runInTx(ctx, s.txRunner, func(txCtx context.Context) error {
+		var err error
+		updated, err = s.commentRepo.UpdateComment(txCtx, orgUUID.String(), taskUUID.String(), commentUUID.String(), content)
+		if err != nil {
+			if errors.Is(err, repository.ErrCommentNotFound) {
+				return ErrCommentNotFound
+			}
+			return fmt.Errorf("update comment: %w", err)
 		}
-		return nil, fmt.Errorf("update comment: %w", err)
+
+		return recordActivity(txCtx, s.activityRecorder, orgUUID, actorUUID.String(), "comment", updated.ID, "comment.updated", map[string]any{
+			"project_id": projUUID.String(),
+			"task_id":    taskUUID.String(),
+		})
+	})
+	if err != nil {
+		return nil, err
 	}
 
 	return updated, nil
@@ -299,12 +331,17 @@ func (s *CommentService) DeleteComment(
 		return err
 	}
 
-	if err := s.commentRepo.DeleteComment(ctx, orgUUID.String(), taskUUID.String(), commentUUID.String()); err != nil {
-		if errors.Is(err, repository.ErrCommentNotFound) {
-			return ErrCommentNotFound
+	return runInTx(ctx, s.txRunner, func(txCtx context.Context) error {
+		if err := s.commentRepo.DeleteComment(txCtx, orgUUID.String(), taskUUID.String(), commentUUID.String()); err != nil {
+			if errors.Is(err, repository.ErrCommentNotFound) {
+				return ErrCommentNotFound
+			}
+			return fmt.Errorf("delete comment: %w", err)
 		}
-		return fmt.Errorf("delete comment: %w", err)
-	}
 
-	return nil
+		return recordActivity(txCtx, s.activityRecorder, orgUUID, actorUUID.String(), "comment", commentUUID, "comment.deleted", map[string]any{
+			"project_id": projUUID.String(),
+			"task_id":    taskUUID.String(),
+		})
+	})
 }

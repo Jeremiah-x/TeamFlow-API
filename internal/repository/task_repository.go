@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/jeremiah-x2/teamflow-api/internal/database"
 )
 
 type Task struct {
@@ -116,7 +117,7 @@ func (r *TaskRepository) CreateTask(
             updated_at
     `
 
-	createdTask, err := scanTask(r.pool.QueryRow(
+	createdTask, err := scanTask(database.Conn(ctx, r.pool).QueryRow(
 		ctx,
 		query,
 		task.OrganizationID,
@@ -159,7 +160,7 @@ func (r *TaskRepository) GetTaskByID(
           AND id = $3
     `
 
-	task, err := scanTask(r.pool.QueryRow(ctx, query, organizationID, projectID, taskID))
+	task, err := scanTask(database.Conn(ctx, r.pool).QueryRow(ctx, query, organizationID, projectID, taskID))
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, ErrTaskNotFound
@@ -212,7 +213,7 @@ func (r *TaskRepository) ListTasks(
 	countQuery := "SELECT COUNT(*) FROM tasks WHERE " + whereClause
 
 	var total int
-	if err := r.pool.QueryRow(ctx, countQuery, args...).Scan(&total); err != nil {
+	if err := database.Conn(ctx, r.pool).QueryRow(ctx, countQuery, args...).Scan(&total); err != nil {
 		return nil, 0, fmt.Errorf("failed to count tasks: %w", err)
 	}
 
@@ -243,7 +244,7 @@ func (r *TaskRepository) ListTasks(
         LIMIT $%d OFFSET $%d
     `, whereClause, limitArgPos, offsetArgPos)
 
-	rows, err := r.pool.Query(ctx, listQuery, listArgs...)
+	rows, err := database.Conn(ctx, r.pool).Query(ctx, listQuery, listArgs...)
 	if err != nil {
 		return nil, 0, fmt.Errorf("failed to list tasks: %w", err)
 	}
@@ -297,7 +298,7 @@ func (r *TaskRepository) UpdateTask(
             updated_at
     `
 
-	task, err := scanTask(r.pool.QueryRow(
+	task, err := scanTask(database.Conn(ctx, r.pool).QueryRow(
 		ctx,
 		query,
 		organizationID,
@@ -338,7 +339,7 @@ func (r *TaskRepository) DeleteTask(
           AND id = $3
     `
 
-	result, err := r.pool.Exec(ctx, query, organizationID, projectID, taskID)
+	result, err := database.Conn(ctx, r.pool).Exec(ctx, query, organizationID, projectID, taskID)
 	if err != nil {
 		return fmt.Errorf("failed to delete task: %w", err)
 	}

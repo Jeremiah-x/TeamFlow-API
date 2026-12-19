@@ -72,9 +72,11 @@ type TaskOrganizationReader interface {
 }
 
 type TaskService struct {
-	taskRepo    TaskRepository
-	projectRepo TaskProjectReader
-	orgRepo     TaskOrganizationReader
+	taskRepo         TaskRepository
+	projectRepo      TaskProjectReader
+	orgRepo          TaskOrganizationReader
+	txRunner         TxRunner
+	activityRecorder ActivityRecorder
 }
 
 func NewTaskService(
@@ -87,6 +89,12 @@ func NewTaskService(
 		projectRepo: projectRepo,
 		orgRepo:     orgRepo,
 	}
+}
+
+func (s *TaskService) WithActivity(txRunner TxRunner, recorder ActivityRecorder) *TaskService {
+	s.txRunner = txRunner
+	s.activityRecorder = recorder
+	return s
 }
 
 type CreateTaskInput struct {
@@ -230,17 +238,45 @@ func (s *TaskService) CreateTask(ctx context.Context, input CreateTaskInput) (*r
 		DueDate:        dueDate,
 	}
 
-	createdTask, err := s.taskRepo.CreateTask(ctx, task)
-	if err != nil {
-		if constraint, ok := database.ForeignKeyViolation(err); ok {
-			switch constraint {
-			case "tasks_project_organization_fk":
-				return nil, ErrProjectNotFound
-			case "tasks_assignee_organization_fk":
-				return nil, ErrAssigneeNotMember
+	var createdTask *repository.Task
+	err = runInTx(ctx, s.txRunner, func(txCtx context.Context) error {
+		var err error
+		createdTask, err = s.taskRepo.CreateTask(txCtx, task)
+		if err != nil {
+			if constraint, ok := database.ForeignKeyViolation(err); ok {
+				switch constraint {
+				case "tasks_project_organization_fk":
+					return ErrProjectNotFound
+				case "tasks_assignee_organization_fk":
+					return ErrAssigneeNotMember
+				}
 			}
+			return fmt.Errorf("create task: %w", err)
 		}
-		return nil, fmt.Errorf("create task: %w", err)
+
+		meta := map[string]any{
+			"project_id": projID.String(),
+			"title":      createdTask.Title,
+			"status":     createdTask.Status,
+			"priority":   createdTask.Priority,
+		}
+		if createdTask.AssigneeID.Valid {
+			meta["assignee_id"] = createdTask.AssigneeID.String()
+		}
+
+		return recordActivity(
+			txCtx,
+			s.activityRecorder,
+			orgID,
+			"",
+			"task",
+			createdTask.ID,
+			"task.created",
+			meta,
+		)
+	})
+	if err != nil {
+		return nil, err
 	}
 
 	return createdTask, nil
@@ -437,18 +473,85 @@ func (s *TaskService) UpdateTask(
 		}
 	}
 
-	updated, err := s.taskRepo.UpdateTask(ctx, orgID.String(), projID.String(), tID.String(), params)
+	var updated *repository.Task
+	err = runInTx(ctx, s.txRunner, func(txCtx context.Context) error {
+		var err error
+		updated, err = s.taskRepo.UpdateTask(txCtx, orgID.String(), projID.String(), tID.String(), params)
+		if err != nil {
+			if errors.Is(err, repository.ErrTaskNotFound) {
+				return ErrTaskNotFound
+			}
+			if constraint, ok := database.ForeignKeyViolation(err); ok && constraint == "tasks_assignee_organization_fk" {
+				return ErrAssigneeNotMember
+			}
+			return fmt.Errorf("update task: %w", err)
+		}
+
+		return s.recordTaskUpdateActivities(txCtx, orgID, projID, updated, params)
+	})
 	if err != nil {
-		if errors.Is(err, repository.ErrTaskNotFound) {
-			return nil, ErrTaskNotFound
-		}
-		if constraint, ok := database.ForeignKeyViolation(err); ok && constraint == "tasks_assignee_organization_fk" {
-			return nil, ErrAssigneeNotMember
-		}
-		return nil, fmt.Errorf("update task: %w", err)
+		return nil, err
 	}
 
 	return updated, nil
+}
+
+func (s *TaskService) recordTaskUpdateActivities(
+	ctx context.Context,
+	orgID, projID pgtype.UUID,
+	updated *repository.Task,
+	params repository.TaskUpdateParams,
+) error {
+	if s.activityRecorder == nil {
+		return nil
+	}
+
+	recordedSpecific := false
+	if params.StatusSet {
+		recordedSpecific = true
+		action := "task.status_changed"
+		if params.Status == "completed" {
+			action = "task.completed"
+		}
+		if err := recordActivity(ctx, s.activityRecorder, orgID, "", "task", updated.ID, action, map[string]any{
+			"project_id": projID.String(),
+			"status":     updated.Status,
+		}); err != nil {
+			return err
+		}
+	}
+
+	if params.PrioritySet {
+		recordedSpecific = true
+		if err := recordActivity(ctx, s.activityRecorder, orgID, "", "task", updated.ID, "task.priority_changed", map[string]any{
+			"project_id": projID.String(),
+			"priority":   updated.Priority,
+		}); err != nil {
+			return err
+		}
+	}
+
+	if params.AssigneeIDSet {
+		recordedSpecific = true
+		meta := map[string]any{"project_id": projID.String()}
+		if updated.AssigneeID.Valid {
+			meta["assignee_id"] = updated.AssigneeID.String()
+		} else {
+			meta["assignee_id"] = nil
+		}
+		if err := recordActivity(ctx, s.activityRecorder, orgID, "", "task", updated.ID, "task.assigned", meta); err != nil {
+			return err
+		}
+	}
+
+	if !recordedSpecific || params.TitleSet || params.DescriptionSet || params.DueDateSet {
+		return recordActivity(ctx, s.activityRecorder, orgID, "", "task", updated.ID, "task.updated", map[string]any{
+			"project_id": projID.String(),
+			"title":      updated.Title,
+		})
+	}
+
+	return nil
 }
 
 func (s *TaskService) UpdateTaskStatus(
@@ -499,12 +602,16 @@ func (s *TaskService) DeleteTask(ctx context.Context, organizationID, projectID,
 		return err
 	}
 
-	if err := s.taskRepo.DeleteTask(ctx, orgID.String(), projID.String(), tID.String()); err != nil {
-		if errors.Is(err, repository.ErrTaskNotFound) {
-			return ErrTaskNotFound
+	return runInTx(ctx, s.txRunner, func(txCtx context.Context) error {
+		if err := s.taskRepo.DeleteTask(txCtx, orgID.String(), projID.String(), tID.String()); err != nil {
+			if errors.Is(err, repository.ErrTaskNotFound) {
+				return ErrTaskNotFound
+			}
+			return fmt.Errorf("delete task: %w", err)
 		}
-		return fmt.Errorf("delete task: %w", err)
-	}
 
-	return nil
+		return recordActivity(txCtx, s.activityRecorder, orgID, "", "task", tID, "task.deleted", map[string]any{
+			"project_id": projID.String(),
+		})
+	})
 }

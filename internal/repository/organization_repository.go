@@ -7,6 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/jeremiah-x2/teamflow-api/internal/database"
 )
 
 type OrganizationRepository struct {
@@ -34,7 +35,7 @@ func (r *OrganizationRepository) GetMemberRole(ctx context.Context, userID, orga
 
 	var role string
 
-	err := r.pool.QueryRow(ctx, query, userID, organizationID).Scan(&role)
+	err := database.Conn(ctx, r.pool).QueryRow(ctx, query, userID, organizationID).Scan(&role)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return "", ErrMembershipNotFound
@@ -52,7 +53,7 @@ func (r *OrganizationRepository) CreateOrganizationWithAdmin(
 	org Organization,
 	creatorUserID string,
 ) (*Organization, error) {
-	tx, err := r.pool.Begin(ctx)
+	tx, err := database.Conn(ctx, r.pool).Begin(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("begin create organization tx: %w", err)
 	}
@@ -103,7 +104,7 @@ func (r *OrganizationRepository) ListUserOrganizations(ctx context.Context, user
 		ORDER BY o.created_at DESC, o.id DESC
 	`
 
-	rows, err := r.pool.Query(ctx, query, userID)
+	rows, err := database.Conn(ctx, r.pool).Query(ctx, query, userID)
 	if err != nil {
 		return nil, fmt.Errorf("list user organizations: %w", err)
 	}
@@ -134,7 +135,7 @@ func (r *OrganizationRepository) GetOrganizationByID(ctx context.Context, organi
 	`
 
 	var org Organization
-	err := r.pool.QueryRow(ctx, query, organizationID).Scan(
+	err := database.Conn(ctx, r.pool).QueryRow(ctx, query, organizationID).Scan(
 		&org.ID,
 		&org.Name,
 		&org.Slug,
@@ -167,7 +168,7 @@ func (r *OrganizationRepository) UpdateOrganization(
 	`
 
 	var org Organization
-	err := r.pool.QueryRow(ctx, query, name, slugSet, slug, organizationID).Scan(
+	err := database.Conn(ctx, r.pool).QueryRow(ctx, query, name, slugSet, slug, organizationID).Scan(
 		&org.ID,
 		&org.Name,
 		&org.Slug,
@@ -188,7 +189,7 @@ func (r *OrganizationRepository) UpdateOrganization(
 func (r *OrganizationRepository) DeleteOrganization(ctx context.Context, organizationID string) error {
 	const query = `DELETE FROM organizations WHERE id = $1`
 
-	result, err := r.pool.Exec(ctx, query, organizationID)
+	result, err := database.Conn(ctx, r.pool).Exec(ctx, query, organizationID)
 	if err != nil {
 		return fmt.Errorf("delete organization: %w", err)
 	}
@@ -210,7 +211,7 @@ func (r *OrganizationRepository) ListMembers(ctx context.Context, organizationID
 		ORDER BY m.joined_at ASC, m.user_id ASC
 	`
 
-	rows, err := r.pool.Query(ctx, query, organizationID)
+	rows, err := database.Conn(ctx, r.pool).Query(ctx, query, organizationID)
 	if err != nil {
 		return nil, fmt.Errorf("list organization members: %w", err)
 	}
@@ -250,7 +251,7 @@ func (r *OrganizationRepository) GetMember(ctx context.Context, organizationID, 
 	`
 
 	var member OrganizationMember
-	err := r.pool.QueryRow(ctx, query, organizationID, userID).Scan(
+	err := database.Conn(ctx, r.pool).QueryRow(ctx, query, organizationID, userID).Scan(
 		&member.OrganizationID,
 		&member.UserID,
 		&member.Email,
@@ -273,7 +274,7 @@ func (r *OrganizationRepository) UpdateMemberRole(
 	ctx context.Context,
 	organizationID, userID, role string,
 ) (*OrganizationMember, error) {
-	tx, err := r.pool.Begin(ctx)
+	tx, err := database.Conn(ctx, r.pool).Begin(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("begin update member role tx: %w", err)
 	}
@@ -354,7 +355,7 @@ func (r *OrganizationRepository) UpdateMemberRole(
 
 // RemoveMember removes a member from an organization transactionally while protecting the last admin.
 func (r *OrganizationRepository) RemoveMember(ctx context.Context, organizationID, userID string) error {
-	tx, err := r.pool.Begin(ctx)
+	tx, err := database.Conn(ctx, r.pool).Begin(ctx)
 	if err != nil {
 		return fmt.Errorf("begin remove member tx: %w", err)
 	}

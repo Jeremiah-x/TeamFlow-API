@@ -43,7 +43,7 @@ func TestRegister_IntegrationTest(t *testing.T) {
 	projHandler := handler.NewProjectHandler(&service.ProjectService{})
 
 	fkOrgAuthorizer := FakeOrgAuthorizer{}
-	r := server.NewRouter(pool, authHandler, &handler.OrganizationHandler{}, &handler.InvitationHandler{}, projHandler, &handler.TaskHandler{}, &handler.CommentHandler{}, &fkOrgAuthorizer, "")
+	r := server.NewRouter(pool, authHandler, &handler.OrganizationHandler{}, &handler.InvitationHandler{}, projHandler, &handler.TaskHandler{}, &handler.CommentHandler{}, &handler.ActivityHandler{}, &fkOrgAuthorizer, "")
 	testEmail := fmt.Sprintf("integration-%d@example.com", time.Now().UnixNano())
 
 	t.Cleanup(func() {
@@ -139,7 +139,7 @@ func TestRegister_Integration_DuplicateEmail(t *testing.T) {
 	fkOrgAuthorizer := FakeOrgAuthorizer{}
 	projHandler := handler.NewProjectHandler(&service.ProjectService{})
 
-	r := server.NewRouter(pool, authHandler, &handler.OrganizationHandler{}, &handler.InvitationHandler{}, projHandler, &handler.TaskHandler{}, &handler.CommentHandler{}, &fkOrgAuthorizer, "")
+	r := server.NewRouter(pool, authHandler, &handler.OrganizationHandler{}, &handler.InvitationHandler{}, projHandler, &handler.TaskHandler{}, &handler.CommentHandler{}, &handler.ActivityHandler{}, &fkOrgAuthorizer, "")
 	testEmail := fmt.Sprintf("integration-%d@example.com", time.Now().UnixNano())
 
 	t.Cleanup(func() {
@@ -207,5 +207,147 @@ func TestRegister_Integration_DuplicateEmail(t *testing.T) {
 
 	if createdUserCount != 1 {
 		t.Fatalf("expected 1 user, got %v", createdUserCount)
+	}
+}
+
+func TestAuthLifecycle_Integration(t *testing.T) {
+	ctx := context.Background()
+	dbUrl := "postgres://teamflow:teamflow_dev_password@localhost:5433/teamflow?sslmode=disable"
+
+	pool, err := database.NewPostgresPool(ctx, dbUrl)
+	if err != nil {
+		t.Fatalf("failed to connect to PostgreSQL: %v", err)
+	}
+	t.Cleanup(pool.Close)
+
+	const jwtSecret = "integration-jwt-secret"
+	txManager := database.NewTxManager(pool)
+	userRepo := repository.NewUserRepository(pool)
+	rtRepo := repository.NewRefreshTokenRepository(pool)
+	userSrv := service.NewUserService(userRepo).WithAuth(rtRepo, txManager, jwtSecret)
+	authHandler := handler.NewAuthHandler(userSrv)
+
+	r := server.NewRouter(
+		pool,
+		authHandler,
+		&handler.OrganizationHandler{},
+		&handler.InvitationHandler{},
+		handler.NewProjectHandler(&service.ProjectService{}),
+		&handler.TaskHandler{},
+		&handler.CommentHandler{},
+		&handler.ActivityHandler{},
+		&FakeOrgAuthorizer{},
+		jwtSecret,
+	)
+
+	testEmail := fmt.Sprintf("auth-flow-%d@example.com", time.Now().UnixNano())
+	t.Cleanup(func() {
+		_, _ = pool.Exec(context.Background(), "DELETE FROM users WHERE email = $1", testEmail)
+	})
+
+	// 1. Register
+	regReq := httptest.NewRequest(http.MethodPost, "/auth/register", strings.NewReader(`{"email":"`+testEmail+`","password":"initialPassword123","full_name":"Flow User"}`))
+	regRec := httptest.NewRecorder()
+	r.ServeHTTP(regRec, regReq)
+	if regRec.Code != http.StatusCreated {
+		t.Fatalf("register failed: %d %s", regRec.Code, regRec.Body.String())
+	}
+
+	// 2. Login
+	loginReq := httptest.NewRequest(http.MethodPost, "/auth/login", strings.NewReader(`{"email":"`+testEmail+`","password":"initialPassword123"}`))
+	loginRec := httptest.NewRecorder()
+	r.ServeHTTP(loginRec, loginReq)
+	if loginRec.Code != http.StatusOK {
+		t.Fatalf("login failed: %d %s", loginRec.Code, loginRec.Body.String())
+	}
+	var loginTokens handler.AuthTokenResponse
+	if err := json.Unmarshal(loginRec.Body.Bytes(), &loginTokens); err != nil {
+		t.Fatal(err)
+	}
+	if loginTokens.AccessToken == "" || loginTokens.RefreshToken == "" {
+		t.Fatalf("expected access and refresh tokens, got %+v", loginTokens)
+	}
+
+	// 3. Get & Update Profile
+	profReq := httptest.NewRequest(http.MethodGet, "/profile", nil)
+	profReq.Header.Set("Authorization", "Bearer "+loginTokens.AccessToken)
+	profRec := httptest.NewRecorder()
+	r.ServeHTTP(profRec, profReq)
+	if profRec.Code != http.StatusOK {
+		t.Fatalf("get profile failed: %d %s", profRec.Code, profRec.Body.String())
+	}
+
+	updReq := httptest.NewRequest(http.MethodPut, "/profile", strings.NewReader(`{"full_name":"Updated Flow User"}`))
+	updReq.Header.Set("Authorization", "Bearer "+loginTokens.AccessToken)
+	updRec := httptest.NewRecorder()
+	r.ServeHTTP(updRec, updReq)
+	if updRec.Code != http.StatusOK || !strings.Contains(updRec.Body.String(), "Updated Flow User") {
+		t.Fatalf("update profile failed: %d %s", updRec.Code, updRec.Body.String())
+	}
+
+	// 4. Refresh token rotation
+	refReq := httptest.NewRequest(http.MethodPost, "/auth/refresh", strings.NewReader(`{"refresh_token":"`+loginTokens.RefreshToken+`"}`))
+	refRec := httptest.NewRecorder()
+	r.ServeHTTP(refRec, refReq)
+	if refRec.Code != http.StatusOK {
+		t.Fatalf("refresh failed: %d %s", refRec.Code, refRec.Body.String())
+	}
+	var rotated handler.AuthTokenResponse
+	if err := json.Unmarshal(refRec.Body.Bytes(), &rotated); err != nil {
+		t.Fatal(err)
+	}
+	if rotated.RefreshToken == "" || rotated.RefreshToken == loginTokens.RefreshToken {
+		t.Fatal("expected rotated refresh token")
+	}
+
+	// 5. Reuse of old refresh token fails and invalidates rotated token
+	reuseReq := httptest.NewRequest(http.MethodPost, "/auth/refresh", strings.NewReader(`{"refresh_token":"`+loginTokens.RefreshToken+`"}`))
+	reuseRec := httptest.NewRecorder()
+	r.ServeHTTP(reuseRec, reuseReq)
+	if reuseRec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 on refresh token reuse, got %d", reuseRec.Code)
+	}
+
+	// 6. Login again, change password, verify old refresh token revoked, and login with new password
+	loginRec2 := httptest.NewRecorder()
+	r.ServeHTTP(loginRec2, httptest.NewRequest(http.MethodPost, "/auth/login", strings.NewReader(`{"email":"`+testEmail+`","password":"initialPassword123"}`)))
+	var loginTokens2 handler.AuthTokenResponse
+	_ = json.Unmarshal(loginRec2.Body.Bytes(), &loginTokens2)
+
+	pwReq := httptest.NewRequest(http.MethodPut, "/profile/password", strings.NewReader(`{"current_password":"initialPassword123","new_password":"newStrongPassword123"}`))
+	pwReq.Header.Set("Authorization", "Bearer "+loginTokens2.AccessToken)
+	pwRec := httptest.NewRecorder()
+	r.ServeHTTP(pwRec, pwReq)
+	if pwRec.Code != http.StatusNoContent {
+		t.Fatalf("change password failed: %d %s", pwRec.Code, pwRec.Body.String())
+	}
+
+	// Refresh token issued before password change must now be rejected.
+	revokedReq := httptest.NewRequest(http.MethodPost, "/auth/refresh", strings.NewReader(`{"refresh_token":"`+loginTokens2.RefreshToken+`"}`))
+	revokedRec := httptest.NewRecorder()
+	r.ServeHTTP(revokedRec, revokedReq)
+	if revokedRec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected refresh token revoked on password change, got %d", revokedRec.Code)
+	}
+
+	// 7. Login with new password & logout
+	loginRec3 := httptest.NewRecorder()
+	r.ServeHTTP(loginRec3, httptest.NewRequest(http.MethodPost, "/auth/login", strings.NewReader(`{"email":"`+testEmail+`","password":"newStrongPassword123"}`)))
+	if loginRec3.Code != http.StatusOK {
+		t.Fatalf("login with new password failed: %d", loginRec3.Code)
+	}
+	var loginTokens3 handler.AuthTokenResponse
+	_ = json.Unmarshal(loginRec3.Body.Bytes(), &loginTokens3)
+
+	logoutRec := httptest.NewRecorder()
+	r.ServeHTTP(logoutRec, httptest.NewRequest(http.MethodPost, "/auth/logout", strings.NewReader(`{"refresh_token":"`+loginTokens3.RefreshToken+`"}`)))
+	if logoutRec.Code != http.StatusNoContent {
+		t.Fatalf("logout failed: %d", logoutRec.Code)
+	}
+
+	afterLogoutRec := httptest.NewRecorder()
+	r.ServeHTTP(afterLogoutRec, httptest.NewRequest(http.MethodPost, "/auth/refresh", strings.NewReader(`{"refresh_token":"`+loginTokens3.RefreshToken+`"}`)))
+	if afterLogoutRec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 after logout, got %d", afterLogoutRec.Code)
 	}
 }
