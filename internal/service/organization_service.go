@@ -4,8 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
+	"strings"
+	"unicode/utf8"
 
+	"github.com/jeremiah-x2/teamflow-api/internal/database"
 	"github.com/jeremiah-x2/teamflow-api/internal/repository"
 )
 
@@ -13,7 +17,16 @@ var (
 	ErrInsufficientPermissions  = errors.New("user does not have the required permission")
 	ErrMembershipNotFound       = errors.New("user membership not found")
 	ErrNoOrganizationIDProvided = errors.New("Organization ID is required")
+	ErrInvalidOrganizationName  = errors.New("invalid organization name")
+	ErrInvalidOrganizationSlug  = errors.New("invalid organization slug")
+	ErrOrganizationSlugExists   = errors.New("organization slug already exists")
+	ErrOrganizationNotFound     = errors.New("organization not found")
+	ErrInvalidRole              = errors.New("invalid organization role")
+	ErrLastAdmin                = errors.New("cannot remove or demote the last organization administrator")
+	ErrInvalidUserID            = errors.New("invalid user ID")
 )
+
+var orgSlugRegex = regexp.MustCompile(`^[a-z0-9]+(?:-[a-z0-9]+)*$`)
 
 var permissionsMap = map[string][]string{
 	"admin":  {"create", "read", "update", "delete"},
@@ -23,6 +36,15 @@ var permissionsMap = map[string][]string{
 
 type OrganizationRepository interface {
 	GetMemberRole(ctx context.Context, userID, organizationID string) (string, error)
+	CreateOrganizationWithAdmin(ctx context.Context, org repository.Organization, creatorUserID string) (*repository.Organization, error)
+	ListUserOrganizations(ctx context.Context, userID string) ([]repository.Organization, error)
+	GetOrganizationByID(ctx context.Context, organizationID string) (*repository.Organization, error)
+	UpdateOrganization(ctx context.Context, organizationID, name string, slugSet bool, slug string) (*repository.Organization, error)
+	DeleteOrganization(ctx context.Context, organizationID string) error
+	ListMembers(ctx context.Context, organizationID string) ([]repository.OrganizationMember, error)
+	GetMember(ctx context.Context, organizationID, userID string) (*repository.OrganizationMember, error)
+	UpdateMemberRole(ctx context.Context, organizationID, userID, role string) (*repository.OrganizationMember, error)
+	RemoveMember(ctx context.Context, organizationID, userID string) error
 }
 
 type OrganizationService struct {
@@ -58,4 +80,255 @@ func (s *OrganizationService) AuthorizeAction(ctx context.Context, userID, organ
 	}
 
 	return nil
+}
+
+func isValidOrganizationSlug(slug string) bool {
+	return len(slug) > 0 && len(slug) <= 255 && orgSlugRegex.MatchString(slug)
+}
+
+func isValidRole(role string) bool {
+	_, ok := permissionsMap[role]
+	return ok
+}
+
+func (s *OrganizationService) CreateOrganization(
+	ctx context.Context,
+	creatorUserID, name, slug string,
+) (*repository.Organization, error) {
+	userUUID, err := parseUUIDString(creatorUserID, ErrInvalidUserID)
+	if err != nil {
+		return nil, err
+	}
+
+	name = strings.TrimSpace(name)
+	if name == "" || utf8.RuneCountInString(name) > 255 {
+		return nil, ErrInvalidOrganizationName
+	}
+
+	slug = strings.TrimSpace(slug)
+	if !isValidOrganizationSlug(slug) {
+		return nil, ErrInvalidOrganizationSlug
+	}
+
+	org, err := s.repo.CreateOrganizationWithAdmin(ctx, repository.Organization{
+		Name: name,
+		Slug: slug,
+	}, userUUID.String())
+	if err != nil {
+		if database.IsUniqueViolation(err) {
+			return nil, ErrOrganizationSlugExists
+		}
+		return nil, fmt.Errorf("create organization: %w", err)
+	}
+
+	return org, nil
+}
+
+func (s *OrganizationService) ListUserOrganizations(ctx context.Context, userID string) ([]repository.Organization, error) {
+	userUUID, err := parseUUIDString(userID, ErrInvalidUserID)
+	if err != nil {
+		return nil, err
+	}
+
+	orgs, err := s.repo.ListUserOrganizations(ctx, userUUID.String())
+	if err != nil {
+		return nil, fmt.Errorf("list user organizations: %w", err)
+	}
+
+	return orgs, nil
+}
+
+func (s *OrganizationService) GetOrganizationByID(ctx context.Context, organizationID string) (*repository.Organization, error) {
+	orgUUID, err := parseUUIDString(organizationID, ErrInvalidOrganizationID)
+	if err != nil {
+		return nil, err
+	}
+
+	org, err := s.repo.GetOrganizationByID(ctx, orgUUID.String())
+	if err != nil {
+		if errors.Is(err, repository.ErrOrganizationNotFound) {
+			return nil, ErrOrganizationNotFound
+		}
+		return nil, fmt.Errorf("get organization: %w", err)
+	}
+
+	return org, nil
+}
+
+func (s *OrganizationService) UpdateOrganization(
+	ctx context.Context,
+	organizationID, name string,
+	slug Optional[string],
+) (*repository.Organization, error) {
+	orgUUID, err := parseUUIDString(organizationID, ErrInvalidOrganizationID)
+	if err != nil {
+		return nil, err
+	}
+
+	name = strings.TrimSpace(name)
+	if name == "" || utf8.RuneCountInString(name) > 255 {
+		return nil, ErrInvalidOrganizationName
+	}
+
+	var slugSet bool
+	var slugVal string
+	if slug.Set {
+		if !slug.Valid {
+			return nil, ErrInvalidOrganizationSlug
+		}
+		slugVal = strings.TrimSpace(slug.Value)
+		if !isValidOrganizationSlug(slugVal) {
+			return nil, ErrInvalidOrganizationSlug
+		}
+		slugSet = true
+	}
+
+	org, err := s.repo.UpdateOrganization(ctx, orgUUID.String(), name, slugSet, slugVal)
+	if err != nil {
+		if errors.Is(err, repository.ErrOrganizationNotFound) {
+			return nil, ErrOrganizationNotFound
+		}
+		if database.IsUniqueViolation(err) {
+			return nil, ErrOrganizationSlugExists
+		}
+		return nil, fmt.Errorf("update organization: %w", err)
+	}
+
+	return org, nil
+}
+
+func (s *OrganizationService) DeleteOrganization(ctx context.Context, organizationID string) error {
+	orgUUID, err := parseUUIDString(organizationID, ErrInvalidOrganizationID)
+	if err != nil {
+		return err
+	}
+
+	if err := s.repo.DeleteOrganization(ctx, orgUUID.String()); err != nil {
+		if errors.Is(err, repository.ErrOrganizationNotFound) {
+			return ErrOrganizationNotFound
+		}
+		return fmt.Errorf("delete organization: %w", err)
+	}
+
+	return nil
+}
+
+func (s *OrganizationService) ListMembers(ctx context.Context, organizationID string) ([]repository.OrganizationMember, error) {
+	orgUUID, err := parseUUIDString(organizationID, ErrInvalidOrganizationID)
+	if err != nil {
+		return nil, err
+	}
+
+	members, err := s.repo.ListMembers(ctx, orgUUID.String())
+	if err != nil {
+		return nil, fmt.Errorf("list organization members: %w", err)
+	}
+
+	return members, nil
+}
+
+func (s *OrganizationService) GetMember(ctx context.Context, organizationID, userID string) (*repository.OrganizationMember, error) {
+	orgUUID, err := parseUUIDString(organizationID, ErrInvalidOrganizationID)
+	if err != nil {
+		return nil, err
+	}
+
+	userUUID, err := parseUUIDString(userID, ErrInvalidUserID)
+	if err != nil {
+		return nil, err
+	}
+
+	member, err := s.repo.GetMember(ctx, orgUUID.String(), userUUID.String())
+	if err != nil {
+		if errors.Is(err, repository.ErrMembershipNotFound) {
+			return nil, ErrMembershipNotFound
+		}
+		return nil, fmt.Errorf("get organization member: %w", err)
+	}
+
+	return member, nil
+}
+
+func (s *OrganizationService) UpdateMemberRole(
+	ctx context.Context,
+	actorUserID, organizationID, targetUserID, role string,
+) (*repository.OrganizationMember, error) {
+	actorUUID, err := parseUUIDString(actorUserID, ErrInvalidUserID)
+	if err != nil {
+		return nil, err
+	}
+
+	orgUUID, err := parseUUIDString(organizationID, ErrInvalidOrganizationID)
+	if err != nil {
+		return nil, err
+	}
+
+	targetUUID, err := parseUUIDString(targetUserID, ErrInvalidUserID)
+	if err != nil {
+		return nil, err
+	}
+
+	role = strings.TrimSpace(role)
+	if !isValidRole(role) {
+		return nil, ErrInvalidRole
+	}
+
+	// Only organization admins can change or grant member roles (prevents privilege escalation).
+	actorRole, err := s.repo.GetMemberRole(ctx, actorUUID.String(), orgUUID.String())
+	if err != nil {
+		if errors.Is(err, repository.ErrMembershipNotFound) {
+			return nil, ErrMembershipNotFound
+		}
+		return nil, fmt.Errorf("verify actor role: %w", err)
+	}
+	if actorRole != "admin" {
+		return nil, ErrInsufficientPermissions
+	}
+
+	updated, err := s.repo.UpdateMemberRole(ctx, orgUUID.String(), targetUUID.String(), role)
+	if err != nil {
+		switch {
+		case errors.Is(err, repository.ErrOrganizationNotFound):
+			return nil, ErrOrganizationNotFound
+		case errors.Is(err, repository.ErrMembershipNotFound):
+			return nil, ErrMembershipNotFound
+		case errors.Is(err, repository.ErrLastAdmin):
+			return nil, ErrLastAdmin
+		default:
+			return nil, fmt.Errorf("update member role: %w", err)
+		}
+	}
+
+	return updated, nil
+}
+
+func (s *OrganizationService) RemoveMember(ctx context.Context, organizationID, targetUserID string) error {
+	orgUUID, err := parseUUIDString(organizationID, ErrInvalidOrganizationID)
+	if err != nil {
+		return err
+	}
+
+	targetUUID, err := parseUUIDString(targetUserID, ErrInvalidUserID)
+	if err != nil {
+		return err
+	}
+
+	if err := s.repo.RemoveMember(ctx, orgUUID.String(), targetUUID.String()); err != nil {
+		switch {
+		case errors.Is(err, repository.ErrOrganizationNotFound):
+			return ErrOrganizationNotFound
+		case errors.Is(err, repository.ErrMembershipNotFound):
+			return ErrMembershipNotFound
+		case errors.Is(err, repository.ErrLastAdmin):
+			return ErrLastAdmin
+		default:
+			return fmt.Errorf("remove member: %w", err)
+		}
+	}
+
+	return nil
+}
+
+func (s *OrganizationService) LeaveOrganization(ctx context.Context, actorUserID, organizationID string) error {
+	return s.RemoveMember(ctx, organizationID, actorUserID)
 }

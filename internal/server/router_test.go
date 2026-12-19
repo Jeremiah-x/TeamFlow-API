@@ -204,6 +204,8 @@ func TestOrganizationMiddlewareChain(t *testing.T) {
 			router := server.NewRouter(
 				&FakePinger{},
 				&handler.AuthHandler{},
+				&handler.OrganizationHandler{},
+				&handler.InvitationHandler{},
 				projHandler,
 				&handler.TaskHandler{},
 				&fakeAuthorizer,
@@ -420,6 +422,8 @@ func TestProjectMutationMiddlewareChain(t *testing.T) {
 					router := server.NewRouter(
 						&FakePinger{},
 						&handler.AuthHandler{},
+						&handler.OrganizationHandler{},
+						&handler.InvitationHandler{},
 						projHandler,
 						&handler.TaskHandler{},
 						fakeAuthorizer,
@@ -800,6 +804,8 @@ func TestTaskMiddlewareChain(t *testing.T) {
 					r := server.NewRouter(
 						&FakePinger{},
 						&handler.AuthHandler{},
+						&handler.OrganizationHandler{},
+						&handler.InvitationHandler{},
 						handler.NewProjectHandler(&FakeProjectService{}),
 						handler.NewTaskHandler(fakeTaskSvc),
 						fakeAuth,
@@ -848,6 +854,433 @@ func TestTaskMiddlewareChain(t *testing.T) {
 					}
 					if op.expectTaskID && fakeTaskSvc.LastTaskID != taskID {
 						t.Errorf("expected taskID %s, got %s", taskID, fakeTaskSvc.LastTaskID)
+					}
+				})
+			}
+		})
+	}
+}
+
+type FakeRouterOrganizationService struct {
+	Org        *repository.Organization
+	Orgs       []repository.Organization
+	Member     *repository.OrganizationMember
+	Members    []repository.OrganizationMember
+	TotalCalls int
+	LastOrgID  string
+	LastUserID string
+}
+
+func (f *FakeRouterOrganizationService) AuthorizeAction(ctx context.Context, userID, organizationID, action string) error {
+	return nil
+}
+
+func (f *FakeRouterOrganizationService) CreateOrganization(ctx context.Context, creatorUserID, name, slug string) (*repository.Organization, error) {
+	f.TotalCalls++
+	f.LastUserID = creatorUserID
+	return f.Org, nil
+}
+
+func (f *FakeRouterOrganizationService) ListUserOrganizations(ctx context.Context, userID string) ([]repository.Organization, error) {
+	f.TotalCalls++
+	f.LastUserID = userID
+	return f.Orgs, nil
+}
+
+func (f *FakeRouterOrganizationService) GetOrganizationByID(ctx context.Context, organizationID string) (*repository.Organization, error) {
+	f.TotalCalls++
+	f.LastOrgID = organizationID
+	return f.Org, nil
+}
+
+func (f *FakeRouterOrganizationService) UpdateOrganization(ctx context.Context, organizationID, name string, slug service.Optional[string]) (*repository.Organization, error) {
+	f.TotalCalls++
+	f.LastOrgID = organizationID
+	return f.Org, nil
+}
+
+func (f *FakeRouterOrganizationService) DeleteOrganization(ctx context.Context, organizationID string) error {
+	f.TotalCalls++
+	f.LastOrgID = organizationID
+	return nil
+}
+
+func (f *FakeRouterOrganizationService) ListMembers(ctx context.Context, organizationID string) ([]repository.OrganizationMember, error) {
+	f.TotalCalls++
+	f.LastOrgID = organizationID
+	return f.Members, nil
+}
+
+func (f *FakeRouterOrganizationService) GetMember(ctx context.Context, organizationID, userID string) (*repository.OrganizationMember, error) {
+	f.TotalCalls++
+	f.LastOrgID = organizationID
+	f.LastUserID = userID
+	return f.Member, nil
+}
+
+func (f *FakeRouterOrganizationService) UpdateMemberRole(ctx context.Context, actorUserID, organizationID, targetUserID, role string) (*repository.OrganizationMember, error) {
+	f.TotalCalls++
+	f.LastOrgID = organizationID
+	f.LastUserID = targetUserID
+	return f.Member, nil
+}
+
+func (f *FakeRouterOrganizationService) RemoveMember(ctx context.Context, organizationID, targetUserID string) error {
+	f.TotalCalls++
+	f.LastOrgID = organizationID
+	f.LastUserID = targetUserID
+	return nil
+}
+
+func (f *FakeRouterOrganizationService) LeaveOrganization(ctx context.Context, actorUserID, organizationID string) error {
+	f.TotalCalls++
+	f.LastOrgID = organizationID
+	f.LastUserID = actorUserID
+	return nil
+}
+
+func TestOrganizationAndMembershipMiddlewareChain(t *testing.T) {
+	const targetUserID = "44444444-4444-4444-4444-444444444444"
+
+	operations := []struct {
+		name           string
+		method         string
+		path           string
+		body           string
+		action         string // empty when OrganizationAuthMiddleware is not applicable
+		expectedStatus int
+	}{
+		{
+			name:           "create organization",
+			method:         http.MethodPost,
+			path:           "/organizations",
+			body:           `{"name":"Acme","slug":"acme"}`,
+			expectedStatus: http.StatusCreated,
+		},
+		{
+			name:           "list my organizations",
+			method:         http.MethodGet,
+			path:           "/organizations",
+			expectedStatus: http.StatusOK,
+		},
+		{
+			name:           "get organization",
+			method:         http.MethodGet,
+			path:           "/organizations/" + testOrgID,
+			action:         "read",
+			expectedStatus: http.StatusOK,
+		},
+		{
+			name:           "update organization",
+			method:         http.MethodPut,
+			path:           "/organizations/" + testOrgID,
+			body:           `{"name":"Acme Updated"}`,
+			action:         "update",
+			expectedStatus: http.StatusOK,
+		},
+		{
+			name:           "delete organization",
+			method:         http.MethodDelete,
+			path:           "/organizations/" + testOrgID,
+			action:         "delete",
+			expectedStatus: http.StatusNoContent,
+		},
+		{
+			name:           "list members",
+			method:         http.MethodGet,
+			path:           "/organizations/" + testOrgID + "/members",
+			action:         "read",
+			expectedStatus: http.StatusOK,
+		},
+		{
+			name:           "get member",
+			method:         http.MethodGet,
+			path:           "/organizations/" + testOrgID + "/members/" + targetUserID,
+			action:         "read",
+			expectedStatus: http.StatusOK,
+		},
+		{
+			name:           "update member role",
+			method:         http.MethodPut,
+			path:           "/organizations/" + testOrgID + "/members/" + targetUserID + "/role",
+			body:           `{"role":"admin"}`,
+			action:         "update",
+			expectedStatus: http.StatusOK,
+		},
+		{
+			name:           "remove member",
+			method:         http.MethodDelete,
+			path:           "/organizations/" + testOrgID + "/members/" + targetUserID,
+			action:         "delete",
+			expectedStatus: http.StatusNoContent,
+		},
+		{
+			name:           "leave organization",
+			method:         http.MethodDelete,
+			path:           "/organizations/" + testOrgID + "/members/me",
+			action:         "read",
+			expectedStatus: http.StatusNoContent,
+		},
+	}
+
+	sampleOrg := &repository.Organization{
+		ID:   pgtype.UUID{Bytes: [16]byte{0x67}, Valid: true},
+		Name: "Acme",
+		Slug: "acme",
+	}
+	sampleMember := &repository.OrganizationMember{
+		OrganizationID: pgtype.UUID{Bytes: [16]byte{0x67}, Valid: true},
+		UserID:         pgtype.UUID{Bytes: [16]byte{0x44}, Valid: true},
+		Email:          "member@example.com",
+		FullName:       "Member",
+		Role:           "admin",
+	}
+
+	for _, op := range operations {
+		t.Run(op.name, func(t *testing.T) {
+			cases := []struct {
+				name          string
+				token         string
+				authorizerErr error
+				wantStatus    int
+				wantAuthCalls int
+				wantSvcCalls  int
+			}{
+				{name: "missing JWT", wantStatus: http.StatusUnauthorized},
+				{name: "invalid JWT", token: "invalid", wantStatus: http.StatusUnauthorized},
+				{name: "success", token: "valid", wantStatus: op.expectedStatus, wantSvcCalls: 1},
+			}
+			if op.action != "" {
+				cases[2].wantAuthCalls = 1
+				cases = append(cases,
+					struct {
+						name          string
+						token         string
+						authorizerErr error
+						wantStatus    int
+						wantAuthCalls int
+						wantSvcCalls  int
+					}{name: "forbidden", token: "valid", authorizerErr: service.ErrInsufficientPermissions, wantStatus: http.StatusForbidden, wantAuthCalls: 1},
+				)
+			}
+
+			for _, tc := range cases {
+				t.Run(tc.name, func(t *testing.T) {
+					fakeAuth := &FakeOrganizationAuthorizer{Err: tc.authorizerErr}
+					fakeOrgSvc := &FakeRouterOrganizationService{
+						Org:     sampleOrg,
+						Orgs:    []repository.Organization{*sampleOrg},
+						Member:  sampleMember,
+						Members: []repository.OrganizationMember{*sampleMember},
+					}
+
+					r := server.NewRouter(
+						&FakePinger{},
+						&handler.AuthHandler{},
+						handler.NewOrganizationHandler(fakeOrgSvc),
+						&handler.InvitationHandler{},
+						handler.NewProjectHandler(&FakeProjectService{}),
+						&handler.TaskHandler{},
+						fakeAuth,
+						testJWTSecret,
+					)
+
+					req := httptest.NewRequest(op.method, op.path, strings.NewReader(op.body))
+					if op.body != "" {
+						req.Header.Set("Content-Type", "application/json")
+					}
+					if tc.token == "valid" {
+						tok, err := auth.GenerateAccessToken(testUserID, testJWTSecret)
+						if err != nil {
+							t.Fatal(err)
+						}
+						req.Header.Set("Authorization", "Bearer "+tok)
+					} else if tc.token == "invalid" {
+						req.Header.Set("Authorization", "Bearer invalid")
+					}
+
+					rec := httptest.NewRecorder()
+					r.ServeHTTP(rec, req)
+
+					if rec.Code != tc.wantStatus {
+						t.Fatalf("expected %d, got %d (%s)", tc.wantStatus, rec.Code, rec.Body.String())
+					}
+					if fakeAuth.CallCount != tc.wantAuthCalls {
+						t.Fatalf("expected %d auth calls, got %d", tc.wantAuthCalls, fakeAuth.CallCount)
+					}
+					if tc.wantAuthCalls == 1 && fakeAuth.Action != op.action {
+						t.Errorf("expected action %q, got %q", op.action, fakeAuth.Action)
+					}
+					if fakeOrgSvc.TotalCalls != tc.wantSvcCalls {
+						t.Fatalf("expected %d service calls, got %d", tc.wantSvcCalls, fakeOrgSvc.TotalCalls)
+					}
+				})
+			}
+		})
+	}
+}
+
+type FakeRouterInvitationService struct {
+	InviteResult *service.InviteMemberResult
+	ListResult   []repository.OrganizationInvitation
+	AcceptResult *repository.OrganizationMember
+	TotalCalls   int
+}
+
+func (f *FakeRouterInvitationService) InviteMember(ctx context.Context, actorUserID, organizationID, email, role string) (*service.InviteMemberResult, error) {
+	f.TotalCalls++
+	return f.InviteResult, nil
+}
+
+func (f *FakeRouterInvitationService) ListInvitations(ctx context.Context, actorUserID, organizationID string) ([]repository.OrganizationInvitation, error) {
+	f.TotalCalls++
+	return f.ListResult, nil
+}
+
+func (f *FakeRouterInvitationService) RevokeInvitation(ctx context.Context, actorUserID, organizationID, invitationID string) error {
+	f.TotalCalls++
+	return nil
+}
+
+func (f *FakeRouterInvitationService) AcceptInvitation(ctx context.Context, actorUserID, rawToken string) (*repository.OrganizationMember, error) {
+	f.TotalCalls++
+	return f.AcceptResult, nil
+}
+
+func TestInvitationMiddlewareChain(t *testing.T) {
+	const invID = "55555555-5555-5555-5555-555555555555"
+
+	operations := []struct {
+		name           string
+		method         string
+		path           string
+		body           string
+		action         string
+		expectedStatus int
+	}{
+		{
+			name:           "invite member",
+			method:         http.MethodPost,
+			path:           "/organizations/" + testOrgID + "/invitations",
+			body:           `{"email":"new@example.com","role":"member"}`,
+			action:         "create",
+			expectedStatus: http.StatusCreated,
+		},
+		{
+			name:           "list invitations",
+			method:         http.MethodGet,
+			path:           "/organizations/" + testOrgID + "/invitations",
+			action:         "read",
+			expectedStatus: http.StatusOK,
+		},
+		{
+			name:           "revoke invitation",
+			method:         http.MethodDelete,
+			path:           "/organizations/" + testOrgID + "/invitations/" + invID,
+			action:         "delete",
+			expectedStatus: http.StatusNoContent,
+		},
+		{
+			name:           "accept invitation",
+			method:         http.MethodPost,
+			path:           "/invitations/accept",
+			body:           `{"token":"raw-token"}`,
+			expectedStatus: http.StatusOK,
+		},
+	}
+
+	sampleInv := repository.OrganizationInvitation{
+		ID:             pgtype.UUID{Bytes: [16]byte{0x55}, Valid: true},
+		OrganizationID: pgtype.UUID{Bytes: [16]byte{0x67}, Valid: true},
+		Email:          "new@example.com",
+		Role:           "member",
+	}
+	sampleMember := &repository.OrganizationMember{
+		OrganizationID: pgtype.UUID{Bytes: [16]byte{0x67}, Valid: true},
+		UserID:         pgtype.UUID{Bytes: [16]byte{0x44}, Valid: true},
+		Email:          "new@example.com",
+		FullName:       "New User",
+		Role:           "member",
+	}
+
+	for _, op := range operations {
+		t.Run(op.name, func(t *testing.T) {
+			type authCase struct {
+				name          string
+				token         string
+				authorizerErr error
+				wantStatus    int
+				wantAuthCalls int
+				wantSvcCalls  int
+			}
+			cases := []authCase{
+				{name: "missing JWT", wantStatus: http.StatusUnauthorized},
+				{name: "invalid JWT", token: "invalid", wantStatus: http.StatusUnauthorized},
+				{name: "success", token: "valid", wantStatus: op.expectedStatus, wantSvcCalls: 1},
+			}
+			if op.action != "" {
+				cases[2].wantAuthCalls = 1
+				cases = append(cases, authCase{
+					name:          "forbidden",
+					token:         "valid",
+					authorizerErr: service.ErrInsufficientPermissions,
+					wantStatus:    http.StatusForbidden,
+					wantAuthCalls: 1,
+				})
+			}
+
+			for _, tc := range cases {
+				t.Run(tc.name, func(t *testing.T) {
+					fakeAuth := &FakeOrganizationAuthorizer{Err: tc.authorizerErr}
+					fakeInvSvc := &FakeRouterInvitationService{
+						InviteResult: &service.InviteMemberResult{
+							Invitation:     &sampleInv,
+							RawToken:       "raw-token",
+							DeliveryStatus: "deferred",
+						},
+						ListResult:   []repository.OrganizationInvitation{sampleInv},
+						AcceptResult: sampleMember,
+					}
+
+					r := server.NewRouter(
+						&FakePinger{},
+						&handler.AuthHandler{},
+						&handler.OrganizationHandler{},
+						handler.NewInvitationHandler(fakeInvSvc),
+						handler.NewProjectHandler(&FakeProjectService{}),
+						&handler.TaskHandler{},
+						fakeAuth,
+						testJWTSecret,
+					)
+
+					req := httptest.NewRequest(op.method, op.path, strings.NewReader(op.body))
+					if op.body != "" {
+						req.Header.Set("Content-Type", "application/json")
+					}
+					if tc.token == "valid" {
+						tok, err := auth.GenerateAccessToken(testUserID, testJWTSecret)
+						if err != nil {
+							t.Fatal(err)
+						}
+						req.Header.Set("Authorization", "Bearer "+tok)
+					} else if tc.token == "invalid" {
+						req.Header.Set("Authorization", "Bearer invalid")
+					}
+
+					rec := httptest.NewRecorder()
+					r.ServeHTTP(rec, req)
+
+					if rec.Code != tc.wantStatus {
+						t.Fatalf("expected %d, got %d (%s)", tc.wantStatus, rec.Code, rec.Body.String())
+					}
+					if fakeAuth.CallCount != tc.wantAuthCalls {
+						t.Fatalf("expected %d auth calls, got %d", tc.wantAuthCalls, fakeAuth.CallCount)
+					}
+					if tc.wantAuthCalls == 1 && fakeAuth.Action != op.action {
+						t.Errorf("expected action %q, got %q", op.action, fakeAuth.Action)
+					}
+					if fakeInvSvc.TotalCalls != tc.wantSvcCalls {
+						t.Fatalf("expected %d service calls, got %d", tc.wantSvcCalls, fakeInvSvc.TotalCalls)
 					}
 				})
 			}

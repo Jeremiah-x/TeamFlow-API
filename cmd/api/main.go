@@ -53,6 +53,12 @@ func run() error {
 	//Organization dependencies
 	organizationRepository := repository.NewOrganizationRepository(pool)
 	organizationService := service.NewOrganizationService(organizationRepository)
+	organizationHandler := handler.NewOrganizationHandler(organizationService)
+
+	// invitation dependencies
+	invitationRepository := repository.NewInvitationRepository(pool)
+	invitationService := service.NewInvitationService(invitationRepository, userRepository, organizationRepository)
+	invitationHandler := handler.NewInvitationHandler(invitationService)
 
 	// project dependencies
 	projectRepository := repository.NewProjectRepository(pool)
@@ -64,7 +70,7 @@ func run() error {
 	taskService := service.NewTaskService(taskRepository, projectRepository, organizationRepository)
 	taskHandler := handler.NewTaskHandler(taskService)
 
-	router := server.NewRouter(pool, authHandler, projectHandler, taskHandler, organizationService, "jwtSecret")
+	router := server.NewRouter(pool, authHandler, organizationHandler, invitationHandler, projectHandler, taskHandler, organizationService, "jwtSecret")
 	addr := ":" + cfg.Port
 
 	srv := &http.Server{

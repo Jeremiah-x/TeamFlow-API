@@ -54,3 +54,26 @@ func (r *UserRepository) GetUserByEmail(ctx context.Context, email string) (*Use
 
 	return &user, nil
 }
+
+// GetUserByID retrieves a user by their UUID.
+func (r *UserRepository) GetUserByID(ctx context.Context, userID string) (*User, error) {
+	var user User
+
+	query := `
+	SELECT id, email, full_name, password_hash, created_at, updated_at FROM users WHERE id = $1
+	`
+
+	err := r.pool.QueryRow(ctx, query, userID).Scan(
+		&user.ID,
+		&user.Email,
+		&user.FullName,
+		&user.PasswordHash,
+		&user.CreatedAt,
+		&user.UpdatedAt,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("get user by id: %w", err)
+	}
+
+	return &user, nil
+}

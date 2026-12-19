@@ -23,6 +23,8 @@ type Server struct {
 func NewRouter(
 	db Pinger,
 	authHandler *handler.AuthHandler,
+	organizationHandler *handler.OrganizationHandler,
+	invitationHandler *handler.InvitationHandler,
 	projectHandler *handler.ProjectHandler,
 	taskHandler *handler.TaskHandler,
 	orgService customMiddleware.OrganizationAuthorizer,
@@ -47,7 +49,36 @@ func NewRouter(
 
 		r.Get("/profile", authHandler.Profile)
 
+		r.Post("/organizations", organizationHandler.CreateOrganization)
+		r.Get("/organizations", organizationHandler.ListOrganizations)
+		r.Post("/invitations/accept", invitationHandler.AcceptInvitation)
+
 		r.Route("/organizations/{organization_id}", func(r chi.Router) {
+			r.With(customMiddleware.OrganizationAuthMiddleware(orgService, "read")).
+				Get("/", organizationHandler.GetOrganizationByID)
+			r.With(customMiddleware.OrganizationAuthMiddleware(orgService, "update")).
+				Put("/", organizationHandler.UpdateOrganization)
+			r.With(customMiddleware.OrganizationAuthMiddleware(orgService, "delete")).
+				Delete("/", organizationHandler.DeleteOrganization)
+
+			r.With(customMiddleware.OrganizationAuthMiddleware(orgService, "read")).
+				Get("/members", organizationHandler.ListMembers)
+			r.With(customMiddleware.OrganizationAuthMiddleware(orgService, "read")).
+				Delete("/members/me", organizationHandler.LeaveOrganization)
+			r.With(customMiddleware.OrganizationAuthMiddleware(orgService, "read")).
+				Get("/members/{user_id}", organizationHandler.GetMember)
+			r.With(customMiddleware.OrganizationAuthMiddleware(orgService, "update")).
+				Put("/members/{user_id}/role", organizationHandler.UpdateMemberRole)
+			r.With(customMiddleware.OrganizationAuthMiddleware(orgService, "delete")).
+				Delete("/members/{user_id}", organizationHandler.RemoveMember)
+
+			r.With(customMiddleware.OrganizationAuthMiddleware(orgService, "create")).
+				Post("/invitations", invitationHandler.InviteMember)
+			r.With(customMiddleware.OrganizationAuthMiddleware(orgService, "read")).
+				Get("/invitations", invitationHandler.ListInvitations)
+			r.With(customMiddleware.OrganizationAuthMiddleware(orgService, "delete")).
+				Delete("/invitations/{invitation_id}", invitationHandler.RevokeInvitation)
+
 			r.With(customMiddleware.OrganizationAuthMiddleware(orgService, "create")).Post("/projects", projectHandler.CreateProject)
 			r.With(customMiddleware.OrganizationAuthMiddleware(orgService, "read")).Get("/projects", projectHandler.ListProjects)
 			r.With(customMiddleware.OrganizationAuthMiddleware(orgService, "read")).Get("/projects/{project_id}", projectHandler.GetProjectByID)
@@ -68,7 +99,7 @@ func NewRouter(
 				Get("/projects/{project_id}/tasks/{task_id}", taskHandler.GetTaskByID)
 
 			r.With(customMiddleware.OrganizationAuthMiddleware(orgService, "update")).
-				Patch("/projects/{project_id}/tasks/{task_id}", taskHandler.UpdateTask)
+				Put("/projects/{project_id}/tasks/{task_id}", taskHandler.UpdateTask)
 
 			r.With(customMiddleware.OrganizationAuthMiddleware(orgService, "delete")).
 				Delete("/projects/{project_id}/tasks/{task_id}", taskHandler.DeleteTask)
