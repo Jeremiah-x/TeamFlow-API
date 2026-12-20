@@ -4,11 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 	"unicode/utf8"
 
+	"github.com/jeremiah-x2/teamflow-api/internal/cache"
 	"github.com/jeremiah-x2/teamflow-api/internal/database"
 	"github.com/jeremiah-x2/teamflow-api/internal/repository"
 )
@@ -48,15 +51,25 @@ type OrganizationRepository interface {
 	GetDashboardMetrics(ctx context.Context, organizationID string) (*repository.OrganizationDashboardMetrics, error)
 }
 
+const (
+	defaultOrgCacheTTL  = 5 * time.Minute
+	defaultRoleCacheTTL = 1 * time.Minute
+)
+
 type OrganizationService struct {
 	repo             OrganizationRepository
 	txRunner         TxRunner
 	activityRecorder ActivityRecorder
+	cache            cache.Cache
+	orgCacheTTL      time.Duration
+	roleCacheTTL     time.Duration
 }
 
 func NewOrganizationService(repo OrganizationRepository) *OrganizationService {
 	return &OrganizationService{
-		repo: repo,
+		repo:         repo,
+		orgCacheTTL:  defaultOrgCacheTTL,
+		roleCacheTTL: defaultRoleCacheTTL,
 	}
 }
 
@@ -66,8 +79,29 @@ func (s *OrganizationService) WithActivity(txRunner TxRunner, recorder ActivityR
 	return s
 }
 
+// WithCache configures cache-aside reads and post-commit invalidation on the organization service.
+func (s *OrganizationService) WithCache(c cache.Cache, orgTTL, roleTTL time.Duration) *OrganizationService {
+	s.cache = c
+	if orgTTL > 0 {
+		s.orgCacheTTL = orgTTL
+	}
+	if roleTTL > 0 {
+		s.roleCacheTTL = roleTTL
+	}
+	return s
+}
+
+func (s *OrganizationService) invalidateCache(ctx context.Context, keys ...string) {
+	if s.cache == nil || len(keys) == 0 {
+		return
+	}
+	if err := s.cache.Delete(ctx, keys...); err != nil {
+		log.Printf("organization cache invalidation failed (keys=%v): %v", keys, err)
+	}
+}
+
 func (s *OrganizationService) AuthorizeAction(ctx context.Context, userID, organizationID, action string) error {
-	role, err := s.repo.GetMemberRole(ctx, userID, organizationID)
+	role, err := s.getMemberRoleCached(ctx, userID, organizationID)
 	if err != nil {
 		if errors.Is(err, repository.ErrMembershipNotFound) {
 			return ErrMembershipNotFound
@@ -159,10 +193,46 @@ func (s *OrganizationService) ListUserOrganizations(ctx context.Context, userID 
 	return orgs, nil
 }
 
+func (s *OrganizationService) getMemberRoleCached(ctx context.Context, userID, organizationID string) (string, error) {
+	if s.cache != nil && userID != "" && organizationID != "" {
+		key := cache.MemberRoleKey(organizationID, userID)
+		var role string
+		if err := s.cache.Get(ctx, key, &role); err == nil && role != "" {
+			return role, nil
+		} else if err != nil && !errors.Is(err, cache.ErrCacheMiss) {
+			log.Printf("member role cache get failed (key=%s): %v", key, err)
+		}
+	}
+
+	role, err := s.repo.GetMemberRole(ctx, userID, organizationID)
+	if err != nil {
+		return "", err
+	}
+
+	if s.cache != nil && role != "" && userID != "" && organizationID != "" {
+		key := cache.MemberRoleKey(organizationID, userID)
+		if err := s.cache.Set(ctx, key, role, s.roleCacheTTL); err != nil {
+			log.Printf("member role cache set failed (key=%s): %v", key, err)
+		}
+	}
+
+	return role, nil
+}
+
 func (s *OrganizationService) GetOrganizationByID(ctx context.Context, organizationID string) (*repository.Organization, error) {
 	orgUUID, err := parseUUIDString(organizationID, ErrInvalidOrganizationID)
 	if err != nil {
 		return nil, err
+	}
+
+	key := cache.OrgDetailsKey(orgUUID.String())
+	if s.cache != nil {
+		var cached repository.Organization
+		if err := s.cache.Get(ctx, key, &cached); err == nil {
+			return &cached, nil
+		} else if !errors.Is(err, cache.ErrCacheMiss) {
+			log.Printf("organization cache get failed (key=%s): %v", key, err)
+		}
 	}
 
 	org, err := s.repo.GetOrganizationByID(ctx, orgUUID.String())
@@ -171,6 +241,12 @@ func (s *OrganizationService) GetOrganizationByID(ctx context.Context, organizat
 			return nil, ErrOrganizationNotFound
 		}
 		return nil, fmt.Errorf("get organization: %w", err)
+	}
+
+	if s.cache != nil && org != nil {
+		if err := s.cache.Set(ctx, key, *org, s.orgCacheTTL); err != nil {
+			log.Printf("organization cache set failed (key=%s): %v", key, err)
+		}
 	}
 
 	return org, nil
@@ -227,6 +303,7 @@ func (s *OrganizationService) UpdateOrganization(
 		return nil, err
 	}
 
+	s.invalidateCache(ctx, cache.OrgDetailsKey(orgUUID.String()))
 	return org, nil
 }
 
@@ -243,6 +320,7 @@ func (s *OrganizationService) DeleteOrganization(ctx context.Context, organizati
 		return fmt.Errorf("delete organization: %w", err)
 	}
 
+	s.invalidateCache(ctx, cache.OrgDetailsKey(orgUUID.String()))
 	return nil
 }
 
@@ -344,6 +422,7 @@ func (s *OrganizationService) UpdateMemberRole(
 		return nil, err
 	}
 
+	s.invalidateCache(ctx, cache.MemberRoleKey(orgUUID.String(), targetUUID.String()))
 	return updated, nil
 }
 
@@ -358,7 +437,7 @@ func (s *OrganizationService) removeMemberWithAction(ctx context.Context, organi
 		return err
 	}
 
-	return runInTx(ctx, s.txRunner, func(txCtx context.Context) error {
+	err = runInTx(ctx, s.txRunner, func(txCtx context.Context) error {
 		if err := s.repo.RemoveMember(txCtx, orgUUID.String(), targetUUID.String()); err != nil {
 			switch {
 			case errors.Is(err, repository.ErrOrganizationNotFound):
@@ -376,6 +455,12 @@ func (s *OrganizationService) removeMemberWithAction(ctx context.Context, organi
 			"user_id": targetUUID.String(),
 		})
 	})
+	if err != nil {
+		return err
+	}
+
+	s.invalidateCache(ctx, cache.MemberRoleKey(orgUUID.String(), targetUUID.String()))
+	return nil
 }
 
 func (s *OrganizationService) RemoveMember(ctx context.Context, organizationID, targetUserID string) error {

@@ -2,28 +2,48 @@ package config
 
 import (
 	"errors"
+	"fmt"
 	"os"
+	"strconv"
+	"strings"
+	"time"
+)
+
+const (
+	defaultPort            = "8080"
+	defaultAppEnv          = "development"
+	defaultRedisAddr       = "localhost:6379"
+	defaultRedisDB         = 0
+	defaultCacheOrgTTL     = 5 * time.Minute
+	defaultCacheProjectTTL = 2 * time.Minute
+	defaultCacheRoleTTL    = 1 * time.Minute
 )
 
 type Config struct {
-	AppEnv      string
-	Port        string
-	DatabaseURL string
-	JWTSecret   string
+	AppEnv          string
+	Port            string
+	DatabaseURL     string
+	JWTSecret       string
+	RedisAddr       string
+	RedisPassword   string
+	RedisDB         int
+	CacheOrgTTL     time.Duration
+	CacheProjectTTL time.Duration
+	CacheRoleTTL    time.Duration
 }
 
 func Load() (Config, error) {
-	port := os.Getenv("PORT")
-	appEnv := os.Getenv("APP_ENV")
-	databaseURL := os.Getenv("DATABASE_URL")
+	port := strings.TrimSpace(os.Getenv("PORT"))
+	appEnv := strings.TrimSpace(os.Getenv("APP_ENV"))
+	databaseURL := strings.TrimSpace(os.Getenv("DATABASE_URL"))
 	jwtSecret := os.Getenv("JWT_SECRET")
 
 	if port == "" {
-		port = "8080"
+		port = defaultPort
 	}
 
 	if appEnv == "" {
-		appEnv = "development"
+		appEnv = defaultAppEnv
 	}
 	if databaseURL == "" {
 		return Config{}, errors.New("DATABASE_URL is required")
@@ -36,10 +56,56 @@ func Load() (Config, error) {
 		jwtSecret = "dev-jwt-secret-change-in-production"
 	}
 
+	redisAddr := strings.TrimSpace(os.Getenv("REDIS_ADDR"))
+	if redisAddr == "" {
+		redisAddr = defaultRedisAddr
+	}
+	redisPassword := os.Getenv("REDIS_PASSWORD")
+
+	redisDB := defaultRedisDB
+	if rawDB := strings.TrimSpace(os.Getenv("REDIS_DB")); rawDB != "" {
+		parsedDB, err := strconv.Atoi(rawDB)
+		if err != nil || parsedDB < 0 {
+			return Config{}, fmt.Errorf("invalid REDIS_DB %q: must be a non-negative integer", rawDB)
+		}
+		redisDB = parsedDB
+	}
+
+	cacheOrgTTL, err := parsePositiveDurationEnv("CACHE_ORG_TTL", defaultCacheOrgTTL)
+	if err != nil {
+		return Config{}, err
+	}
+	cacheProjectTTL, err := parsePositiveDurationEnv("CACHE_PROJECT_TTL", defaultCacheProjectTTL)
+	if err != nil {
+		return Config{}, err
+	}
+	cacheRoleTTL, err := parsePositiveDurationEnv("CACHE_ROLE_TTL", defaultCacheRoleTTL)
+	if err != nil {
+		return Config{}, err
+	}
+
 	return Config{
-		Port:        port,
-		AppEnv:      appEnv,
-		DatabaseURL: databaseURL,
-		JWTSecret:   jwtSecret,
+		Port:            port,
+		AppEnv:          appEnv,
+		DatabaseURL:     databaseURL,
+		JWTSecret:       jwtSecret,
+		RedisAddr:       redisAddr,
+		RedisPassword:   redisPassword,
+		RedisDB:         redisDB,
+		CacheOrgTTL:     cacheOrgTTL,
+		CacheProjectTTL: cacheProjectTTL,
+		CacheRoleTTL:    cacheRoleTTL,
 	}, nil
+}
+
+func parsePositiveDurationEnv(key string, fallback time.Duration) (time.Duration, error) {
+	raw := strings.TrimSpace(os.Getenv(key))
+	if raw == "" {
+		return fallback, nil
+	}
+	d, err := time.ParseDuration(raw)
+	if err != nil || d <= 0 {
+		return 0, fmt.Errorf("invalid %s %q: must be a positive duration", key, raw)
+	}
+	return d, nil
 }

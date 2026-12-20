@@ -24,6 +24,7 @@ func TestHealthHandler(t *testing.T) {
 		expectedStatus int
 		expectedBody   string
 		db             fakeDB
+		redis          Pinger
 	}{
 		{
 			name:           "Fake DB: err = nil",
@@ -34,6 +35,24 @@ func TestHealthHandler(t *testing.T) {
 			db: fakeDB{
 				err: nil,
 			},
+		},
+		{
+			name:           "Fake DB and Redis connected",
+			method:         http.MethodGet,
+			target:         "/health",
+			expectedStatus: http.StatusOK,
+			expectedBody:   `{"status":"ok","database":"connected","redis":"connected"}`,
+			db:             fakeDB{err: nil},
+			redis:          fakeDB{err: nil},
+		},
+		{
+			name:           "Fake DB connected and Redis disconnected fails open",
+			method:         http.MethodGet,
+			target:         "/health",
+			expectedStatus: http.StatusOK,
+			expectedBody:   `{"status":"ok","database":"connected","redis":"disconnected"}`,
+			db:             fakeDB{err: nil},
+			redis:          fakeDB{err: errors.New("redis unavailable")},
 		},
 		{
 			name:           "FakeDB: err = database unavailable",
@@ -50,7 +69,8 @@ func TestHealthHandler(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			server := &Server{
-				DB: tc.db,
+				DB:    tc.db,
+				Redis: tc.redis,
 			}
 			req := httptest.NewRequest(tc.method, tc.target, nil)
 

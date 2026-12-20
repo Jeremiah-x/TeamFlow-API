@@ -4,9 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/jeremiah-x2/teamflow-api/internal/cache"
 	"github.com/jeremiah-x2/teamflow-api/internal/database"
 	"github.com/jeremiah-x2/teamflow-api/internal/repository"
 )
@@ -27,15 +30,20 @@ type ProjectRepository interface {
 	DeleteProject(ctx context.Context, organizationID, projectID string) error
 }
 
+const defaultProjectCacheTTL = 2 * time.Minute
+
 type ProjectService struct {
 	repo             ProjectRepository
 	txRunner         TxRunner
 	activityRecorder ActivityRecorder
+	cache            cache.Cache
+	cacheTTL         time.Duration
 }
 
 func NewProjectService(repo ProjectRepository) *ProjectService {
 	return &ProjectService{
-		repo: repo,
+		repo:     repo,
+		cacheTTL: defaultProjectCacheTTL,
 	}
 }
 
@@ -43,6 +51,25 @@ func (s *ProjectService) WithActivity(txRunner TxRunner, recorder ActivityRecord
 	s.txRunner = txRunner
 	s.activityRecorder = recorder
 	return s
+}
+
+// WithCache configures cache-aside reads and post-commit invalidation on the project service.
+func (s *ProjectService) WithCache(c cache.Cache, ttl time.Duration) *ProjectService {
+	s.cache = c
+	if ttl > 0 {
+		s.cacheTTL = ttl
+	}
+	return s
+}
+
+func (s *ProjectService) invalidateCache(ctx context.Context, organizationID, projectID string) {
+	if s.cache == nil {
+		return
+	}
+	key := cache.ProjectDetailsKey(organizationID, projectID)
+	if err := s.cache.Delete(ctx, key); err != nil {
+		log.Printf("project cache invalidation failed (key=%s): %v", key, err)
+	}
 }
 
 func (s *ProjectService) CreateProject(ctx context.Context, organizationID, name, description string) (*repository.Project, error) {
@@ -109,6 +136,16 @@ func (s *ProjectService) GetProjectByID(ctx context.Context, organizationID, pro
 		return nil, fmt.Errorf("%w: %v", ErrInvalidProjectID, err)
 	}
 
+	key := cache.ProjectDetailsKey(orgID.String(), projID.String())
+	if s.cache != nil {
+		var cached repository.Project
+		if err := s.cache.Get(ctx, key, &cached); err == nil {
+			return &cached, nil
+		} else if !errors.Is(err, cache.ErrCacheMiss) {
+			log.Printf("project cache get failed (key=%s): %v", key, err)
+		}
+	}
+
 	project, err := s.repo.GetProjectByID(ctx, orgID.String(), projID.String())
 
 	if err != nil {
@@ -116,6 +153,12 @@ func (s *ProjectService) GetProjectByID(ctx context.Context, organizationID, pro
 			return nil, ErrProjectNotFound
 		}
 		return nil, fmt.Errorf("get project: %w", err)
+	}
+
+	if s.cache != nil && project != nil {
+		if err := s.cache.Set(ctx, key, *project, s.cacheTTL); err != nil {
+			log.Printf("project cache set failed (key=%s): %v", key, err)
+		}
 	}
 
 	return project, nil
@@ -197,6 +240,7 @@ func (s *ProjectService) UpdateProject(
 		return nil, err
 	}
 
+	s.invalidateCache(ctx, orgID.String(), projID.String())
 	return updatedProject, nil
 }
 
@@ -218,7 +262,7 @@ func (s *ProjectService) DeleteProject(
 		return fmt.Errorf("%w: %v", ErrInvalidProjectID, err)
 	}
 
-	return runInTx(ctx, s.txRunner, func(txCtx context.Context) error {
+	err := runInTx(ctx, s.txRunner, func(txCtx context.Context) error {
 		if err := s.repo.DeleteProject(txCtx, orgID.String(), projID.String()); err != nil {
 			if errors.Is(err, repository.ErrProjectNotFound) {
 				return ErrProjectNotFound
@@ -237,4 +281,10 @@ func (s *ProjectService) DeleteProject(
 			nil,
 		)
 	})
+	if err != nil {
+		return err
+	}
+
+	s.invalidateCache(ctx, orgID.String(), projID.String())
+	return nil
 }

@@ -11,6 +11,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/jeremiah-x2/teamflow-api/internal/cache"
 	"github.com/jeremiah-x2/teamflow-api/internal/config"
 	"github.com/jeremiah-x2/teamflow-api/internal/database"
 	"github.com/jeremiah-x2/teamflow-api/internal/handler"
@@ -45,6 +46,17 @@ func run() error {
 	}
 	defer pool.Close()
 
+	redisClient, err := cache.NewRedisClient(ctx, cfg.RedisAddr, cfg.RedisPassword, cfg.RedisDB)
+	if err != nil {
+		return fmt.Errorf("error connecting to redis: %w", err)
+	}
+	defer func() {
+		if closeErr := redisClient.Close(); closeErr != nil {
+			log.Printf("error closing redis client: %v", closeErr)
+		}
+	}()
+	redisCache := cache.NewRedisCache(redisClient)
+
 	txManager := database.NewTxManager(pool)
 	activityRepository := repository.NewActivityRepository(pool)
 
@@ -56,7 +68,9 @@ func run() error {
 
 	//Organization dependencies
 	organizationRepository := repository.NewOrganizationRepository(pool)
-	organizationService := service.NewOrganizationService(organizationRepository).WithActivity(txManager, activityRepository)
+	organizationService := service.NewOrganizationService(organizationRepository).
+		WithActivity(txManager, activityRepository).
+		WithCache(redisCache, cfg.CacheOrgTTL, cfg.CacheRoleTTL)
 	organizationHandler := handler.NewOrganizationHandler(organizationService)
 
 	// invitation dependencies
@@ -66,7 +80,9 @@ func run() error {
 
 	// project dependencies
 	projectRepository := repository.NewProjectRepository(pool)
-	projectService := service.NewProjectService(projectRepository).WithActivity(txManager, activityRepository)
+	projectService := service.NewProjectService(projectRepository).
+		WithActivity(txManager, activityRepository).
+		WithCache(redisCache, cfg.CacheProjectTTL)
 	projectHandler := handler.NewProjectHandler(projectService)
 
 	// task dependencies
@@ -94,6 +110,7 @@ func run() error {
 		activityHandler,
 		organizationService,
 		cfg.JWTSecret,
+		server.WithRedisHealth(redisCache),
 	)
 	addr := ":" + cfg.Port
 

@@ -17,7 +17,18 @@ type Pinger interface {
 }
 
 type Server struct {
-	DB Pinger
+	DB    Pinger
+	Redis Pinger
+}
+
+// RouterOption configures optional dependencies on Server without changing NewRouter's core signature.
+type RouterOption func(*Server)
+
+// WithRedisHealth configures Redis health reporting on the /health endpoint.
+func WithRedisHealth(redisPinger Pinger) RouterOption {
+	return func(s *Server) {
+		s.Redis = redisPinger
+	}
 }
 
 func NewRouter(
@@ -31,9 +42,15 @@ func NewRouter(
 	activityHandler *handler.ActivityHandler,
 	orgService customMiddleware.OrganizationAuthorizer,
 	jwtSecret string,
+	opts ...RouterOption,
 ) http.Handler {
 	s := &Server{
 		DB: db,
+	}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(s)
+		}
 	}
 
 	r := chi.NewRouter()
@@ -179,11 +196,19 @@ func (s *Server) healthHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	body := `{"status":"ok","database":"connected"}`
+	if s.Redis != nil {
+		if err := s.Redis.Ping(r.Context()); err != nil {
+			body = `{"status":"ok","database":"connected","redis":"disconnected"}`
+		} else {
+			body = `{"status":"ok","database":"connected","redis":"connected"}`
+		}
+	}
+
 	w.WriteHeader(http.StatusOK)
 
-	_, err := w.Write([]byte(`{"status":"ok","database":"connected"}`))
+	_, err := w.Write([]byte(body))
 	if err != nil {
-
 		log.Printf("failed to write head response: %v", err)
 	}
 }
