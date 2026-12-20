@@ -31,6 +31,49 @@ services:
       timeout: 3s
       retries: 5
 
+  api:
+    build: .
+    container_name: teamflow-api
+    restart: unless-stopped
+    command: ["/usr/local/bin/teamflow-api"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      PORT: ${PORT:-8080}
+      APP_ENV: ${APP_ENV:-development}
+      DATABASE_URL: ${DATABASE_URL:-postgres://teamflow:teamflow_dev_password@postgres:5432/teamflow?sslmode=disable}
+      JWT_SECRET: ${JWT_SECRET:-dev-jwt-secret-change-in-production}
+      REDIS_ADDR: redis:6379
+      REDIS_PASSWORD: ${REDIS_PASSWORD:-}
+      REDIS_DB: ${REDIS_DB:-0}
+      CACHE_ORG_TTL: ${CACHE_ORG_TTL:-5m}
+      CACHE_PROJECT_TTL: ${CACHE_PROJECT_TTL:-2m}
+      CACHE_ROLE_TTL: ${CACHE_ROLE_TTL:-1m}
+    ports:
+      - "8080:8080"
+
+  worker:
+    build: .
+    container_name: teamflow-worker
+    restart: unless-stopped
+    command: ["/usr/local/bin/teamflow-worker"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      APP_ENV: ${APP_ENV:-development}
+      DATABASE_URL: ${DATABASE_URL:-postgres://teamflow:teamflow_dev_password@postgres:5432/teamflow?sslmode=disable}
+      JWT_SECRET: ${JWT_SECRET:-dev-jwt-secret-change-in-production}
+      REDIS_ADDR: redis:6379
+      REDIS_PASSWORD: ${REDIS_PASSWORD:-}
+      REDIS_DB: ${REDIS_DB:-0}
+      WORKER_CONCURRENCY: ${WORKER_CONCURRENCY:-10}
+
 volumes:
   postgres_data:
   redis_data:

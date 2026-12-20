@@ -15,6 +15,7 @@ import (
 	"github.com/jeremiah-x2/teamflow-api/internal/config"
 	"github.com/jeremiah-x2/teamflow-api/internal/database"
 	"github.com/jeremiah-x2/teamflow-api/internal/handler"
+	"github.com/jeremiah-x2/teamflow-api/internal/jobs"
 	"github.com/jeremiah-x2/teamflow-api/internal/repository"
 	"github.com/jeremiah-x2/teamflow-api/internal/server"
 	"github.com/jeremiah-x2/teamflow-api/internal/service"
@@ -56,6 +57,17 @@ func run() error {
 		}
 	}()
 	redisCache := cache.NewRedisCache(redisClient)
+
+	jobsClient, err := jobs.NewClient(redisClient)
+	if err != nil {
+		return fmt.Errorf("error initializing jobs client: %w", err)
+	}
+	defer func() {
+		if closeErr := jobsClient.Close(); closeErr != nil {
+			log.Printf("error closing jobs client: %v", closeErr)
+		}
+	}()
+	_ = jobsClient
 
 	txManager := database.NewTxManager(pool)
 	activityRepository := repository.NewActivityRepository(pool)

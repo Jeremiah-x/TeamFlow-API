@@ -10,26 +10,28 @@ import (
 )
 
 const (
-	defaultPort            = "8080"
-	defaultAppEnv          = "development"
-	defaultRedisAddr       = "localhost:6379"
-	defaultRedisDB         = 0
-	defaultCacheOrgTTL     = 5 * time.Minute
-	defaultCacheProjectTTL = 2 * time.Minute
-	defaultCacheRoleTTL    = 1 * time.Minute
+	defaultPort              = "8080"
+	defaultAppEnv            = "development"
+	defaultRedisAddr         = "localhost:6379"
+	defaultRedisDB           = 0
+	defaultCacheOrgTTL       = 5 * time.Minute
+	defaultCacheProjectTTL   = 2 * time.Minute
+	defaultCacheRoleTTL      = 1 * time.Minute
+	defaultWorkerConcurrency = 10
 )
 
 type Config struct {
-	AppEnv          string
-	Port            string
-	DatabaseURL     string
-	JWTSecret       string
-	RedisAddr       string
-	RedisPassword   string
-	RedisDB         int
-	CacheOrgTTL     time.Duration
-	CacheProjectTTL time.Duration
-	CacheRoleTTL    time.Duration
+	AppEnv            string
+	Port              string
+	DatabaseURL       string
+	JWTSecret         string
+	RedisAddr         string
+	RedisPassword     string
+	RedisDB           int
+	CacheOrgTTL       time.Duration
+	CacheProjectTTL   time.Duration
+	CacheRoleTTL      time.Duration
+	WorkerConcurrency int
 }
 
 func Load() (Config, error) {
@@ -84,17 +86,27 @@ func Load() (Config, error) {
 		return Config{}, err
 	}
 
+	workerConcurrency := defaultWorkerConcurrency
+	if rawConc := strings.TrimSpace(os.Getenv("WORKER_CONCURRENCY")); rawConc != "" {
+		parsedConc, err := strconv.Atoi(rawConc)
+		if err != nil || parsedConc < 1 {
+			return Config{}, fmt.Errorf("invalid WORKER_CONCURRENCY %q: must be a positive integer", rawConc)
+		}
+		workerConcurrency = parsedConc
+	}
+
 	return Config{
-		Port:            port,
-		AppEnv:          appEnv,
-		DatabaseURL:     databaseURL,
-		JWTSecret:       jwtSecret,
-		RedisAddr:       redisAddr,
-		RedisPassword:   redisPassword,
-		RedisDB:         redisDB,
-		CacheOrgTTL:     cacheOrgTTL,
-		CacheProjectTTL: cacheProjectTTL,
-		CacheRoleTTL:    cacheRoleTTL,
+		Port:              port,
+		AppEnv:            appEnv,
+		DatabaseURL:       databaseURL,
+		JWTSecret:         jwtSecret,
+		RedisAddr:         redisAddr,
+		RedisPassword:     redisPassword,
+		RedisDB:           redisDB,
+		CacheOrgTTL:       cacheOrgTTL,
+		CacheProjectTTL:   cacheProjectTTL,
+		CacheRoleTTL:      cacheRoleTTL,
+		WorkerConcurrency: workerConcurrency,
 	}, nil
 }
 

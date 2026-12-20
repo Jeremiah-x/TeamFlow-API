@@ -15,6 +15,7 @@ func TestLoad_DefaultValues(t *testing.T) {
 	t.Setenv("CACHE_ORG_TTL", "")
 	t.Setenv("CACHE_PROJECT_TTL", "")
 	t.Setenv("CACHE_ROLE_TTL", "")
+	t.Setenv("WORKER_CONCURRENCY", "")
 
 	cfg, err := Load()
 	if err != nil {
@@ -42,6 +43,9 @@ func TestLoad_DefaultValues(t *testing.T) {
 	if cfg.CacheRoleTTL != 1*time.Minute {
 		t.Fatalf("expected CacheRoleTTL 1m got %v", cfg.CacheRoleTTL)
 	}
+	if cfg.WorkerConcurrency != 10 {
+		t.Fatalf("expected WorkerConcurrency 10 got %d", cfg.WorkerConcurrency)
+	}
 }
 
 func TestLoad_CustomValues(t *testing.T) {
@@ -55,6 +59,7 @@ func TestLoad_CustomValues(t *testing.T) {
 	t.Setenv("CACHE_ORG_TTL", "10m")
 	t.Setenv("CACHE_PROJECT_TTL", "3m")
 	t.Setenv("CACHE_ROLE_TTL", "30s")
+	t.Setenv("WORKER_CONCURRENCY", "20")
 
 	cfg, err := Load()
 	if err != nil {
@@ -81,6 +86,9 @@ func TestLoad_CustomValues(t *testing.T) {
 	}
 	if cfg.CacheOrgTTL != 10*time.Minute || cfg.CacheProjectTTL != 3*time.Minute || cfg.CacheRoleTTL != 30*time.Second {
 		t.Fatalf("unexpected cache TTLs: %+v", cfg)
+	}
+	if cfg.WorkerConcurrency != 20 {
+		t.Fatalf("expected WorkerConcurrency 20 got %d", cfg.WorkerConcurrency)
 	}
 }
 
@@ -125,6 +133,14 @@ func TestLoad_InvalidRedisAndCacheSettings(t *testing.T) {
 		t.Setenv("CACHE_ORG_TTL", "0s")
 		if _, err := Load(); err == nil {
 			t.Fatal("expected error for non-positive CACHE_ORG_TTL")
+		}
+	})
+
+	t.Run("invalid worker concurrency", func(t *testing.T) {
+		t.Setenv("CACHE_ORG_TTL", "")
+		t.Setenv("WORKER_CONCURRENCY", "0")
+		if _, err := Load(); err == nil {
+			t.Fatal("expected error for non-positive WORKER_CONCURRENCY")
 		}
 	})
 }
