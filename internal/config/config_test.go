@@ -19,6 +19,7 @@ func TestLoad_DefaultValues(t *testing.T) {
 	t.Setenv("RESEND_API_KEY", "")
 	t.Setenv("EMAIL_FROM", "")
 	t.Setenv("APP_BASE_URL", "")
+	t.Setenv("INTERNAL_ADMIN_TOKEN", "")
 
 	cfg, err := Load()
 	if err != nil {
@@ -72,6 +73,7 @@ func TestLoad_CustomValues(t *testing.T) {
 	t.Setenv("RESEND_API_KEY", "re_test_123")
 	t.Setenv("EMAIL_FROM", "TeamFlow <noreply@teamflow.dev>")
 	t.Setenv("APP_BASE_URL", "https://app.teamflow.dev/")
+	t.Setenv("INTERNAL_ADMIN_TOKEN", "ops-admin-secret")
 
 	cfg, err := Load()
 	if err != nil {
@@ -102,8 +104,8 @@ func TestLoad_CustomValues(t *testing.T) {
 	if cfg.WorkerConcurrency != 20 {
 		t.Fatalf("expected WorkerConcurrency 20 got %d", cfg.WorkerConcurrency)
 	}
-	if cfg.ResendAPIKey != "re_test_123" || cfg.EmailFrom != "TeamFlow <noreply@teamflow.dev>" || cfg.AppBaseURL != "https://app.teamflow.dev" {
-		t.Fatalf("unexpected email settings: %+v", cfg)
+	if cfg.ResendAPIKey != "re_test_123" || cfg.EmailFrom != "TeamFlow <noreply@teamflow.dev>" || cfg.AppBaseURL != "https://app.teamflow.dev" || cfg.InternalAdminToken != "ops-admin-secret" {
+		t.Fatalf("unexpected email/admin settings: %+v", cfg)
 	}
 }
 

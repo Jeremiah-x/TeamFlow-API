@@ -33,10 +33,11 @@ type Config struct {
 	CacheOrgTTL       time.Duration
 	CacheProjectTTL   time.Duration
 	CacheRoleTTL      time.Duration
-	WorkerConcurrency int
-	ResendAPIKey      string
-	EmailFrom         string
-	AppBaseURL        string
+	WorkerConcurrency  int
+	ResendAPIKey       string
+	EmailFrom          string
+	AppBaseURL         string
+	InternalAdminToken string
 }
 
 func Load() (Config, error) {
@@ -109,22 +110,24 @@ func Load() (Config, error) {
 	if appBaseURL == "" {
 		appBaseURL = defaultAppBaseURL
 	}
+	internalAdminToken := strings.TrimSpace(os.Getenv("INTERNAL_ADMIN_TOKEN"))
 
 	return Config{
-		Port:              port,
-		AppEnv:            appEnv,
-		DatabaseURL:       databaseURL,
-		JWTSecret:         jwtSecret,
-		RedisAddr:         redisAddr,
-		RedisPassword:     redisPassword,
-		RedisDB:           redisDB,
-		CacheOrgTTL:       cacheOrgTTL,
-		CacheProjectTTL:   cacheProjectTTL,
-		CacheRoleTTL:      cacheRoleTTL,
-		WorkerConcurrency: workerConcurrency,
-		ResendAPIKey:      resendAPIKey,
-		EmailFrom:         emailFrom,
-		AppBaseURL:        appBaseURL,
+		Port:               port,
+		AppEnv:             appEnv,
+		DatabaseURL:        databaseURL,
+		JWTSecret:          jwtSecret,
+		RedisAddr:          redisAddr,
+		RedisPassword:      redisPassword,
+		RedisDB:            redisDB,
+		CacheOrgTTL:        cacheOrgTTL,
+		CacheProjectTTL:    cacheProjectTTL,
+		CacheRoleTTL:       cacheRoleTTL,
+		WorkerConcurrency:  workerConcurrency,
+		ResendAPIKey:       resendAPIKey,
+		EmailFrom:          emailFrom,
+		AppBaseURL:         appBaseURL,
+		InternalAdminToken: internalAdminToken,
 	}, nil
 }
 

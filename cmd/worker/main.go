@@ -77,6 +77,7 @@ func run(logger *slog.Logger) error {
 		DefaultFrom: cfg.EmailFrom,
 	})
 
+	emailService := service.NewEmailService(emailProvider, cfg.EmailFrom)
 	notificationService := service.NewNotificationService(notificationRepo, organizationRepo)
 	invitationService := service.NewInvitationService(invitationRepo, userRepo, organizationRepo).
 		WithEmail(emailProvider, cfg.EmailFrom, cfg.AppBaseURL)
@@ -105,6 +106,7 @@ func run(logger *slog.Logger) error {
 	}
 
 	mux := jobhandlers.Register(jobhandlers.Dependencies{
+		EmailProcessor:        emailService,
 		NotificationProcessor: notificationService,
 		InvitationProcessor:   invitationService,
 		ReminderProcessor:     reminderService,

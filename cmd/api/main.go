@@ -69,6 +69,17 @@ func run() error {
 	}()
 	_ = jobsClient
 
+	jobsInspector, err := jobs.NewInspector(redisClient)
+	if err != nil {
+		return fmt.Errorf("error initializing jobs inspector: %w", err)
+	}
+	defer func() {
+		if closeErr := jobsInspector.Close(); closeErr != nil {
+			log.Printf("error closing jobs inspector: %v", closeErr)
+		}
+	}()
+	jobsHandler := handler.NewJobsHandler(jobsInspector)
+
 	txManager := database.NewTxManager(pool)
 	activityRepository := repository.NewActivityRepository(pool)
 	outboxRepository := repository.NewOutboxRepository(pool)
@@ -137,6 +148,7 @@ func run() error {
 		cfg.JWTSecret,
 		server.WithRedisHealth(redisCache),
 		server.WithNotificationHandler(notificationHandler),
+		server.WithJobsHandler(jobsHandler, cfg.InternalAdminToken),
 	)
 	addr := ":" + cfg.Port
 

@@ -35,22 +35,23 @@ func NewNotificationHandler(processor NotificationProcessor, logger *slog.Logger
 func (h *NotificationHandler) ProcessTask(ctx context.Context, task *asynq.Task) error {
 	payload, err := jobs.DecodePayload[jobs.ProcessNotificationPayload](task.Payload())
 	if err != nil {
-		return fmt.Errorf("%w: %w", asynq.SkipRetry, err)
+		return runWithObservability(ctx, h.logger, task, "", "", func() error {
+			return fmt.Errorf("%w: %w", asynq.SkipRetry, err)
+		})
 	}
 
-	taskID, _ := asynq.GetTaskID(ctx)
-	attempt, _ := asynq.GetRetryCount(ctx)
+	recordID := payload.EntityID
+	if recordID == "" {
+		recordID = payload.OutboxEventID
+	}
+
 	if h.processor == nil {
-		h.logger.Info("notification job received without configured processor",
-			"job_type", task.Type(),
-			"job_id", taskID,
-			"attempt", attempt+1,
-			"organization_id", payload.OrganizationID,
-			"user_id", payload.UserID,
-			"notification_type", payload.Type,
-		)
-		return nil
+		return runWithObservability(ctx, h.logger, task, recordID, payload.OrganizationID, func() error {
+			return nil
+		})
 	}
 
-	return h.processor.ProcessNotification(ctx, payload)
+	return runWithObservability(ctx, h.logger, task, recordID, payload.OrganizationID, func() error {
+		return h.processor.ProcessNotification(ctx, payload)
+	})
 }

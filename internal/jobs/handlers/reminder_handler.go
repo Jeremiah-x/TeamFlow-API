@@ -35,20 +35,18 @@ func NewReminderHandler(processor ReminderProcessor, logger *slog.Logger) *Remin
 func (h *ReminderHandler) ProcessTask(ctx context.Context, task *asynq.Task) error {
 	payload, err := jobs.DecodePayload[jobs.TaskDueReminderPayload](task.Payload())
 	if err != nil {
-		return fmt.Errorf("%w: %w", asynq.SkipRetry, err)
+		return runWithObservability(ctx, h.logger, task, "", "", func() error {
+			return fmt.Errorf("%w: %w", asynq.SkipRetry, err)
+		})
 	}
 
-	taskID, _ := asynq.GetTaskID(ctx)
-	attempt, _ := asynq.GetRetryCount(ctx)
 	if h.processor == nil {
-		h.logger.Info("task reminder job received without configured processor",
-			"job_type", task.Type(),
-			"job_id", taskID,
-			"attempt", attempt+1,
-			"reminder_id", payload.ReminderID,
-		)
-		return nil
+		return runWithObservability(ctx, h.logger, task, payload.ReminderID, "", func() error {
+			return nil
+		})
 	}
 
-	return h.processor.ProcessTaskDueReminder(ctx, payload)
+	return runWithObservability(ctx, h.logger, task, payload.ReminderID, "", func() error {
+		return h.processor.ProcessTaskDueReminder(ctx, payload)
+	})
 }

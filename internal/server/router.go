@@ -20,6 +20,8 @@ type Server struct {
 	DB                  Pinger
 	Redis               Pinger
 	NotificationHandler *handler.NotificationHandler
+	JobsHandler         *handler.JobsHandler
+	InternalAdminToken  string
 }
 
 // RouterOption configures optional dependencies on Server without changing NewRouter's core signature.
@@ -36,6 +38,14 @@ func WithRedisHealth(redisPinger Pinger) RouterOption {
 func WithNotificationHandler(h *handler.NotificationHandler) RouterOption {
 	return func(s *Server) {
 		s.NotificationHandler = h
+	}
+}
+
+// WithJobsHandler mounts protected internal job inspection endpoints.
+func WithJobsHandler(h *handler.JobsHandler, internalAdminToken string) RouterOption {
+	return func(s *Server) {
+		s.JobsHandler = h
+		s.InternalAdminToken = internalAdminToken
 	}
 }
 
@@ -175,6 +185,15 @@ func NewRouter(
 			}
 		})
 	})
+
+	if s.JobsHandler != nil {
+		r.Route("/internal/jobs", func(r chi.Router) {
+			r.Use(customMiddleware.InternalAdminMiddleware(s.InternalAdminToken))
+			r.Get("/queues", s.JobsHandler.ListQueues)
+			r.Get("/failed", s.JobsHandler.ListFailedJobs)
+			r.Post("/failed/{queue}/{task_id}/retry", s.JobsHandler.RetryFailedJob)
+		})
+	}
 
 	return r
 }

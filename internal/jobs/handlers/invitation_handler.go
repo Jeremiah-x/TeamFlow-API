@@ -35,20 +35,18 @@ func NewInvitationHandler(processor InvitationProcessor, logger *slog.Logger) *I
 func (h *InvitationHandler) ProcessTask(ctx context.Context, task *asynq.Task) error {
 	payload, err := jobs.DecodePayload[jobs.SendInvitationEmailPayload](task.Payload())
 	if err != nil {
-		return fmt.Errorf("%w: %w", asynq.SkipRetry, err)
+		return runWithObservability(ctx, h.logger, task, "", "", func() error {
+			return fmt.Errorf("%w: %w", asynq.SkipRetry, err)
+		})
 	}
 
-	taskID, _ := asynq.GetTaskID(ctx)
-	attempt, _ := asynq.GetRetryCount(ctx)
 	if h.processor == nil {
-		h.logger.Info("invitation job received without configured processor",
-			"job_type", task.Type(),
-			"job_id", taskID,
-			"attempt", attempt+1,
-			"invitation_id", payload.InvitationID,
-		)
-		return nil
+		return runWithObservability(ctx, h.logger, task, payload.InvitationID, "", func() error {
+			return nil
+		})
 	}
 
-	return h.processor.ProcessInvitationSend(ctx, payload)
+	return runWithObservability(ctx, h.logger, task, payload.InvitationID, "", func() error {
+		return h.processor.ProcessInvitationSend(ctx, payload)
+	})
 }

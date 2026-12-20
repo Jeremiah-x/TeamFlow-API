@@ -22,6 +22,7 @@ type ServerConfig struct {
 	ShutdownTimeout   time.Duration
 	Queues            map[string]int
 	TaskCheckInterval time.Duration
+	RetryDelayFunc    asynq.RetryDelayFunc
 	Logger            *slog.Logger
 }
 
@@ -51,24 +52,35 @@ func NewServer(redisClient redis.UniversalClient, cfg ServerConfig) (*asynq.Serv
 		logger = slog.Default()
 	}
 
+	retryDelayFunc := cfg.RetryDelayFunc
+	if retryDelayFunc == nil {
+		retryDelayFunc = ExponentialRetryDelayFunc
+	}
+
 	asynqCfg := asynq.Config{
 		Concurrency:       concurrency,
 		Queues:            queues,
 		ShutdownTimeout:   shutdownTimeout,
 		TaskCheckInterval: cfg.TaskCheckInterval,
+		RetryDelayFunc:    retryDelayFunc,
 		ErrorHandler: asynq.ErrorHandlerFunc(func(ctx context.Context, task *asynq.Task, err error) {
 			taskID, _ := asynq.GetTaskID(ctx)
 			retried, _ := asynq.GetRetryCount(ctx)
 			maxRetry, _ := asynq.GetMaxRetry(ctx)
+			safe := ExtractSafeLogFields(task.Payload())
+			classification := ClassifyError(err)
 
 			attrs := []any{
 				"job_type", task.Type(),
 				"job_id", taskID,
+				"record_id", safe.RecordID,
+				"organization_id", safe.OrganizationID,
 				"attempt", retried + 1,
 				"max_retry", maxRetry,
+				"error_classification", classification,
 				"error", err,
 			}
-			if errors.Is(err, asynq.SkipRetry) || retried >= maxRetry {
+			if IsPermanentError(err) || retried >= maxRetry {
 				logger.Error("background job failed permanently", attrs...)
 				return
 			}
