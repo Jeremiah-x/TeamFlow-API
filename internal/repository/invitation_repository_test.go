@@ -221,7 +221,7 @@ func TestInvitationRepository_RevokeAndExpiry(t *testing.T) {
 
 	// Re-inviting after expiry succeeds.
 	freshHash := fmt.Sprintf("hash-fresh-%d", time.Now().UnixNano())
-	_, err = env.invRepo.CreateInvitation(ctx, repository.OrganizationInvitation{
+	freshInv, err := env.invRepo.CreateInvitation(ctx, repository.OrganizationInvitation{
 		OrganizationID: parseUUID(t, orgID),
 		Email:          email1,
 		Role:           "member",
@@ -231,5 +231,34 @@ func TestInvitationRepository_RevokeAndExpiry(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatalf("re-invite after expiry failed: %v", err)
+	}
+
+	// Lookup by ID and token hash + delivery status lifecycle.
+	byID, err := env.invRepo.GetInvitationByID(ctx, freshInv.ID.String())
+	if err != nil || byID.OrganizationName == "" || byID.DeliveryStatus != repository.InvitationDeliveryPending {
+		t.Fatalf("GetInvitationByID failed: inv=%+v err=%v", byID, err)
+	}
+
+	byHash, err := env.invRepo.GetInvitationByTokenHash(ctx, freshHash)
+	if err != nil || byHash.ID != freshInv.ID {
+		t.Fatalf("GetInvitationByTokenHash failed: inv=%+v err=%v", byHash, err)
+	}
+
+	if err := env.invRepo.MarkInvitationDeliveryProcessing(ctx, freshInv.ID.String()); err != nil {
+		t.Fatalf("MarkInvitationDeliveryProcessing: %v", err)
+	}
+	if err := env.invRepo.MarkInvitationDeliveryFailed(ctx, freshInv.ID.String(), "rate limit 429"); err != nil {
+		t.Fatalf("MarkInvitationDeliveryFailed: %v", err)
+	}
+	if err := env.invRepo.MarkInvitationDeliverySent(ctx, freshInv.ID.String(), "re_msg_999"); err != nil {
+		t.Fatalf("MarkInvitationDeliverySent: %v", err)
+	}
+
+	updated, err := env.invRepo.GetInvitationByID(ctx, freshInv.ID.String())
+	if err != nil {
+		t.Fatalf("reload invitation after sent: %v", err)
+	}
+	if updated.DeliveryStatus != repository.InvitationDeliverySent || updated.ProviderMessageID.String != "re_msg_999" || updated.DeliveryError.Valid || !updated.DeliveredAt.Valid {
+		t.Fatalf("unexpected delivery tracking state: %+v", updated)
 	}
 }

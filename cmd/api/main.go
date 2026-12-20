@@ -88,7 +88,9 @@ func run() error {
 
 	// invitation dependencies
 	invitationRepository := repository.NewInvitationRepository(pool)
-	invitationService := service.NewInvitationService(invitationRepository, userRepository, organizationRepository).WithActivity(txManager, activityRepository)
+	invitationService := service.NewInvitationService(invitationRepository, userRepository, organizationRepository).
+		WithActivity(txManager, activityRepository).
+		WithOutbox(txManager, outboxRepository)
 	invitationHandler := handler.NewInvitationHandler(invitationService)
 
 	// project dependencies

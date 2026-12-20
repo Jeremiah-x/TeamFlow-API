@@ -13,6 +13,7 @@ import (
 	"github.com/jeremiah-x2/teamflow-api/internal/cache"
 	"github.com/jeremiah-x2/teamflow-api/internal/config"
 	"github.com/jeremiah-x2/teamflow-api/internal/database"
+	"github.com/jeremiah-x2/teamflow-api/internal/email"
 	"github.com/jeremiah-x2/teamflow-api/internal/jobs"
 	jobhandlers "github.com/jeremiah-x2/teamflow-api/internal/jobs/handlers"
 	"github.com/jeremiah-x2/teamflow-api/internal/outbox"
@@ -66,8 +67,17 @@ func run(logger *slog.Logger) error {
 	outboxRepo := repository.NewOutboxRepository(pool)
 	notificationRepo := repository.NewNotificationRepository(pool)
 	organizationRepo := repository.NewOrganizationRepository(pool)
+	invitationRepo := repository.NewInvitationRepository(pool)
+	userRepo := repository.NewUserRepository(pool)
+
+	emailProvider := email.NewResendProvider(email.ResendConfig{
+		APIKey:      cfg.ResendAPIKey,
+		DefaultFrom: cfg.EmailFrom,
+	})
 
 	notificationService := service.NewNotificationService(notificationRepo, organizationRepo)
+	invitationService := service.NewInvitationService(invitationRepo, userRepo, organizationRepo).
+		WithEmail(emailProvider, cfg.EmailFrom, cfg.AppBaseURL)
 
 	publisher, err := outbox.NewPublisher(outboxRepo, jobsClient, outbox.Config{
 		PollInterval: 1 * time.Second,
@@ -81,6 +91,7 @@ func run(logger *slog.Logger) error {
 
 	mux := jobhandlers.Register(jobhandlers.Dependencies{
 		NotificationProcessor: notificationService,
+		InvitationProcessor:   invitationService,
 		Logger:                logger,
 	})
 

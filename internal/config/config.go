@@ -18,6 +18,8 @@ const (
 	defaultCacheProjectTTL   = 2 * time.Minute
 	defaultCacheRoleTTL      = 1 * time.Minute
 	defaultWorkerConcurrency = 10
+	defaultEmailFrom         = "onboarding@resend.dev"
+	defaultAppBaseURL        = "http://localhost:3000"
 )
 
 type Config struct {
@@ -32,6 +34,9 @@ type Config struct {
 	CacheProjectTTL   time.Duration
 	CacheRoleTTL      time.Duration
 	WorkerConcurrency int
+	ResendAPIKey      string
+	EmailFrom         string
+	AppBaseURL        string
 }
 
 func Load() (Config, error) {
@@ -95,6 +100,16 @@ func Load() (Config, error) {
 		workerConcurrency = parsedConc
 	}
 
+	resendAPIKey := strings.TrimSpace(os.Getenv("RESEND_API_KEY"))
+	emailFrom := strings.TrimSpace(os.Getenv("EMAIL_FROM"))
+	if emailFrom == "" {
+		emailFrom = defaultEmailFrom
+	}
+	appBaseURL := strings.TrimRight(strings.TrimSpace(os.Getenv("APP_BASE_URL")), "/")
+	if appBaseURL == "" {
+		appBaseURL = defaultAppBaseURL
+	}
+
 	return Config{
 		Port:              port,
 		AppEnv:            appEnv,
@@ -107,6 +122,9 @@ func Load() (Config, error) {
 		CacheProjectTTL:   cacheProjectTTL,
 		CacheRoleTTL:      cacheRoleTTL,
 		WorkerConcurrency: workerConcurrency,
+		ResendAPIKey:      resendAPIKey,
+		EmailFrom:         emailFrom,
+		AppBaseURL:        appBaseURL,
 	}, nil
 }
 

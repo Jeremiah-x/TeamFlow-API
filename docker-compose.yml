@@ -73,6 +73,9 @@ services:
       REDIS_PASSWORD: ${REDIS_PASSWORD:-}
       REDIS_DB: ${REDIS_DB:-0}
       WORKER_CONCURRENCY: ${WORKER_CONCURRENCY:-10}
+      RESEND_API_KEY: ${RESEND_API_KEY:-}
+      EMAIL_FROM: ${EMAIL_FROM:-onboarding@resend.dev}
+      APP_BASE_URL: ${APP_BASE_URL:-http://localhost:3000}
 
 volumes:
   postgres_data:

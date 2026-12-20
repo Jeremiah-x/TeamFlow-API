@@ -1178,6 +1178,11 @@ func (f *FakeRouterInvitationService) AcceptInvitation(ctx context.Context, acto
 	return f.AcceptResult, nil
 }
 
+func (f *FakeRouterInvitationService) GetInvitationByToken(ctx context.Context, rawToken string) (*repository.OrganizationInvitation, error) {
+	f.TotalCalls++
+	return nil, nil
+}
+
 func TestInvitationMiddlewareChain(t *testing.T) {
 	const invID = "55555555-5555-5555-5555-555555555555"
 

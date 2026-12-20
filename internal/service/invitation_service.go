@@ -6,14 +6,18 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/mail"
 	"strings"
 	"time"
 
+	"github.com/hibiken/asynq"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/jeremiah-x2/teamflow-api/internal/email"
+	"github.com/jeremiah-x2/teamflow-api/internal/jobs"
 	"github.com/jeremiah-x2/teamflow-api/internal/repository"
 )
 
@@ -41,6 +45,11 @@ type InvitationRepository interface {
 	ListInvitations(ctx context.Context, organizationID string) ([]repository.OrganizationInvitation, error)
 	RevokeInvitation(ctx context.Context, organizationID, invitationID string) error
 	AcceptInvitation(ctx context.Context, tokenHash, userID, userEmail string) (*repository.OrganizationMember, error)
+	GetInvitationByID(ctx context.Context, invitationID string) (*repository.OrganizationInvitation, error)
+	GetInvitationByTokenHash(ctx context.Context, tokenHash string) (*repository.OrganizationInvitation, error)
+	MarkInvitationDeliveryProcessing(ctx context.Context, invitationID string) error
+	MarkInvitationDeliverySent(ctx context.Context, invitationID, providerMessageID string) error
+	MarkInvitationDeliveryFailed(ctx context.Context, invitationID, errMsg string) error
 }
 
 type InvitationUserReader interface {
@@ -63,6 +72,10 @@ type InvitationService struct {
 	orgReader        InvitationOrgReader
 	txRunner         TxRunner
 	activityRecorder ActivityRecorder
+	outboxRecorder   OutboxRecorder
+	emailProvider    email.Provider
+	emailFrom        string
+	appBaseURL       string
 }
 
 func NewInvitationService(
@@ -74,12 +87,35 @@ func NewInvitationService(
 		invRepo:    invRepo,
 		userReader: userReader,
 		orgReader:  orgReader,
+		appBaseURL: "http://localhost:3000",
+		emailFrom:  "onboarding@resend.dev",
 	}
 }
 
 func (s *InvitationService) WithActivity(txRunner TxRunner, recorder ActivityRecorder) *InvitationService {
 	s.txRunner = txRunner
 	s.activityRecorder = recorder
+	return s
+}
+
+// WithOutbox configures transactional outbox event emission on invitation creation.
+func (s *InvitationService) WithOutbox(txRunner TxRunner, recorder OutboxRecorder) *InvitationService {
+	if txRunner != nil {
+		s.txRunner = txRunner
+	}
+	s.outboxRecorder = recorder
+	return s
+}
+
+// WithEmail configures transactional email delivery for invitation jobs.
+func (s *InvitationService) WithEmail(provider email.Provider, emailFrom, appBaseURL string) *InvitationService {
+	s.emailProvider = provider
+	if strings.TrimSpace(emailFrom) != "" {
+		s.emailFrom = strings.TrimSpace(emailFrom)
+	}
+	if strings.TrimRight(strings.TrimSpace(appBaseURL), "/") != "" {
+		s.appBaseURL = strings.TrimRight(strings.TrimSpace(appBaseURL), "/")
+	}
 	return s
 }
 
@@ -176,13 +212,43 @@ func (s *InvitationService) InviteMember(
 			}
 		}
 
-		return recordActivity(txCtx, s.activityRecorder, orgUUID, actorUUID.String(), "invitation", created.ID, "member.invited", map[string]any{
+		if err := recordActivity(txCtx, s.activityRecorder, orgUUID, actorUUID.String(), "invitation", created.ID, "member.invited", map[string]any{
 			"email": created.Email,
 			"role":  created.Role,
-		})
+		}); err != nil {
+			return err
+		}
+
+		if s.outboxRecorder != nil {
+			payload, err := json.Marshal(jobs.SendInvitationEmailPayload{
+				InvitationID: created.ID.String(),
+				RawToken:     rawToken,
+			})
+			if err != nil {
+				return fmt.Errorf("marshal invitation outbox payload: %w", err)
+			}
+			if _, err := s.outboxRecorder.EnqueueOutboxEvent(txCtx, repository.OutboxEvent{
+				EventType:      jobs.TypeInvitationSend,
+				AggregateType:  "invitation",
+				AggregateID:    created.ID,
+				OrganizationID: orgUUID,
+				Payload:        payload,
+			}); err != nil {
+				return fmt.Errorf("enqueue invitation outbox event: %w", err)
+			}
+		}
+
+		return nil
 	})
 	if err != nil {
 		return nil, err
+	}
+
+	if s.outboxRecorder != nil {
+		return &InviteMemberResult{
+			Invitation:     created,
+			DeliveryStatus: repository.InvitationDeliveryPending,
+		}, nil
 	}
 
 	return &InviteMemberResult{
@@ -314,4 +380,120 @@ func (s *InvitationService) AcceptInvitation(
 	}
 
 	return member, nil
+}
+
+// GetInvitationByToken validates an invitation token and returns its public invitation metadata.
+func (s *InvitationService) GetInvitationByToken(ctx context.Context, rawToken string) (*repository.OrganizationInvitation, error) {
+	rawToken = strings.TrimSpace(rawToken)
+	if rawToken == "" {
+		return nil, ErrInvalidInvitationToken
+	}
+
+	tokenHash := hashInvitationToken(rawToken)
+	inv, err := s.invRepo.GetInvitationByTokenHash(ctx, tokenHash)
+	if err != nil {
+		if errors.Is(err, repository.ErrInvitationNotFound) {
+			return nil, ErrInvitationNotFound
+		}
+		return nil, fmt.Errorf("get invitation by token: %w", err)
+	}
+
+	if inv.RevokedAt.Valid {
+		return nil, ErrInvitationRevoked
+	}
+	if inv.AcceptedAt.Valid {
+		return nil, ErrInvitationAlreadyAccepted
+	}
+	if !inv.ExpiresAt.Valid || !inv.ExpiresAt.Time.After(time.Now().UTC()) {
+		return nil, ErrInvitationExpired
+	}
+
+	return inv, nil
+}
+
+// ProcessInvitationSend delivers the invitation email via the configured email provider and records business delivery status.
+func (s *InvitationService) ProcessInvitationSend(ctx context.Context, payload jobs.SendInvitationEmailPayload) error {
+	invUUID, err := parseUUIDString(payload.InvitationID, ErrInvalidInvitationID)
+	if err != nil {
+		return fmt.Errorf("%w: %v", asynq.SkipRetry, err)
+	}
+
+	rawToken := strings.TrimSpace(payload.RawToken)
+	if rawToken == "" {
+		return fmt.Errorf("%w: invitation raw_token missing from payload", asynq.SkipRetry)
+	}
+
+	inv, err := s.invRepo.GetInvitationByID(ctx, invUUID.String())
+	if err != nil {
+		if errors.Is(err, repository.ErrInvitationNotFound) {
+			return fmt.Errorf("%w: %v", asynq.SkipRetry, err)
+		}
+		return fmt.Errorf("load invitation: %w", err)
+	}
+
+	// Idempotency guard: never send the same invitation twice if already recorded as sent.
+	if inv.DeliveryStatus == repository.InvitationDeliverySent {
+		return nil
+	}
+
+	if inv.RevokedAt.Valid {
+		_ = s.invRepo.MarkInvitationDeliveryFailed(ctx, inv.ID.String(), "invitation has been revoked")
+		return fmt.Errorf("%w: %v", asynq.SkipRetry, ErrInvitationRevoked)
+	}
+	if inv.AcceptedAt.Valid {
+		_ = s.invRepo.MarkInvitationDeliveryFailed(ctx, inv.ID.String(), "invitation has already been accepted")
+		return fmt.Errorf("%w: %v", asynq.SkipRetry, ErrInvitationAlreadyAccepted)
+	}
+	if !inv.ExpiresAt.Valid || !inv.ExpiresAt.Time.After(time.Now().UTC()) {
+		_ = s.invRepo.MarkInvitationDeliveryFailed(ctx, inv.ID.String(), "invitation has expired")
+		return fmt.Errorf("%w: %v", asynq.SkipRetry, ErrInvitationExpired)
+	}
+
+	if hashInvitationToken(rawToken) != inv.TokenHash {
+		_ = s.invRepo.MarkInvitationDeliveryFailed(ctx, inv.ID.String(), "invitation token mismatch")
+		return fmt.Errorf("%w: invitation token mismatch", asynq.SkipRetry)
+	}
+
+	if s.emailProvider == nil {
+		_ = s.invRepo.MarkInvitationDeliveryFailed(ctx, inv.ID.String(), "email provider is not configured")
+		return fmt.Errorf("%w: email provider is not configured", asynq.SkipRetry)
+	}
+
+	if err := s.invRepo.MarkInvitationDeliveryProcessing(ctx, inv.ID.String()); err != nil {
+		return fmt.Errorf("mark invitation processing: %w", err)
+	}
+
+	acceptURL := fmt.Sprintf("%s/invitations/%s", s.appBaseURL, rawToken)
+	htmlBody, textBody, err := email.RenderInvitationEmail(inv.OrganizationName, inv.Role, acceptURL, inv.ExpiresAt.Time)
+	if err != nil {
+		_ = s.invRepo.MarkInvitationDeliveryFailed(ctx, inv.ID.String(), err.Error())
+		return fmt.Errorf("%w: %v", asynq.SkipRetry, err)
+	}
+
+	orgLabel := strings.TrimSpace(inv.OrganizationName)
+	if orgLabel == "" {
+		orgLabel = "a TeamFlow organization"
+	}
+
+	res, err := s.emailProvider.Send(ctx, email.Message{
+		From:           s.emailFrom,
+		To:             inv.Email,
+		Subject:        fmt.Sprintf("You're invited to join %s on TeamFlow", orgLabel),
+		HTML:           htmlBody,
+		Text:           textBody,
+		IdempotencyKey: "invitation:" + inv.ID.String(),
+	})
+	if err != nil {
+		_ = s.invRepo.MarkInvitationDeliveryFailed(ctx, inv.ID.String(), err.Error())
+		if email.IsPermanent(err) {
+			return fmt.Errorf("%w: %v", asynq.SkipRetry, err)
+		}
+		return fmt.Errorf("send invitation email: %w", err)
+	}
+
+	if err := s.invRepo.MarkInvitationDeliverySent(ctx, inv.ID.String(), res.ProviderMessageID); err != nil {
+		return fmt.Errorf("mark invitation delivery sent: %w", err)
+	}
+
+	return nil
 }

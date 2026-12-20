@@ -21,13 +21,15 @@ import (
 type FakeInvitationService struct {
 	InviteResult *service.InviteMemberResult
 	ListResult   []repository.OrganizationInvitation
+	PreviewInv   *repository.OrganizationInvitation
 	AcceptResult *repository.OrganizationMember
 	Err          error
 
-	InviteCalls int
-	ListCalls   int
-	RevokeCalls int
-	AcceptCalls int
+	InviteCalls  int
+	ListCalls    int
+	RevokeCalls  int
+	AcceptCalls  int
+	PreviewCalls int
 }
 
 func (f *FakeInvitationService) InviteMember(ctx context.Context, actorUserID, organizationID, email, role string) (*service.InviteMemberResult, error) {
@@ -50,6 +52,11 @@ func (f *FakeInvitationService) AcceptInvitation(ctx context.Context, actorUserI
 	return f.AcceptResult, f.Err
 }
 
+func (f *FakeInvitationService) GetInvitationByToken(ctx context.Context, rawToken string) (*repository.OrganizationInvitation, error) {
+	f.PreviewCalls++
+	return f.PreviewInv, f.Err
+}
+
 func newInvitationTestRouter(svc *FakeInvitationService) http.Handler {
 	h := handler.NewInvitationHandler(svc)
 	r := chi.NewRouter()
@@ -57,7 +64,9 @@ func newInvitationTestRouter(svc *FakeInvitationService) http.Handler {
 	r.Post("/organizations/{organization_id}/invitations", h.InviteMember)
 	r.Get("/organizations/{organization_id}/invitations", h.ListInvitations)
 	r.Delete("/organizations/{organization_id}/invitations/{invitation_id}", h.RevokeInvitation)
+	r.Get("/invitations/{token}", h.GetInvitationByToken)
 	r.Post("/invitations/accept", h.AcceptInvitation)
+	r.Post("/invitations/{token}/accept", h.AcceptInvitationByToken)
 
 	return r
 }
@@ -176,6 +185,48 @@ func TestInvitationHandler(t *testing.T) {
 			if strings.Contains(rec.Body.String(), "secret db error") {
 				t.Errorf("leaked internal error details")
 			}
+		}
+	})
+
+	t.Run("GET /invitations/{token} and POST /invitations/{token}/accept", func(t *testing.T) {
+		inv := sampleInvitation()
+		inv.OrganizationName = "Acme Studio"
+		svc := &FakeInvitationService{
+			PreviewInv:   inv,
+			AcceptResult: sampleMember(),
+		}
+		r := newInvitationTestRouter(svc)
+
+		// Public GET /invitations/{token} succeeds without auth and omits token hash.
+		req := httptest.NewRequest(http.MethodGet, "/invitations/raw-token-xyz", nil)
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK || svc.PreviewCalls != 1 {
+			t.Fatalf("expected 200 on token preview, got %d (%s)", rec.Code, rec.Body.String())
+		}
+		if strings.Contains(rec.Body.String(), "secret-token-hash") {
+			t.Fatal("preview leaked token_hash")
+		}
+
+		var preview handler.InvitationPreviewResponse
+		if err := json.Unmarshal(rec.Body.Bytes(), &preview); err != nil {
+			t.Fatal(err)
+		}
+		if preview.OrganizationName != "Acme Studio" || preview.Status != "pending" {
+			t.Fatalf("unexpected preview payload: %+v", preview)
+		}
+
+		// POST /invitations/{token}/accept requires auth and returns member on success.
+		unauthReq := httptest.NewRequest(http.MethodPost, "/invitations/raw-token-xyz/accept", nil)
+		unauthRec := httptest.NewRecorder()
+		r.ServeHTTP(unauthRec, unauthReq)
+		if unauthRec.Code != http.StatusUnauthorized {
+			t.Fatalf("expected 401 when unauthenticated, got %d", unauthRec.Code)
+		}
+
+		acceptRec := executeAuthedOrgRequest(r, http.MethodPost, "/invitations/raw-token-xyz/accept", "", actorID)
+		if acceptRec.Code != http.StatusOK || svc.AcceptCalls != 1 {
+			t.Fatalf("expected 200 on POST /invitations/{token}/accept, got %d (%s)", acceptRec.Code, acceptRec.Body.String())
 		}
 	})
 }

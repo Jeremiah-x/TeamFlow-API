@@ -73,6 +73,7 @@ func NewRouter(
 	r.Post("/auth/login", authHandler.Login)
 	r.Post("/auth/refresh", authHandler.Refresh)
 	r.Post("/auth/logout", authHandler.Logout)
+	r.Get("/invitations/{token}", invitationHandler.GetInvitationByToken)
 
 	r.Group(func(r chi.Router) {
 		r.Use(customMiddleware.AuthMiddleware(jwtSecret))
@@ -84,6 +85,7 @@ func NewRouter(
 		r.Post("/organizations", organizationHandler.CreateOrganization)
 		r.Get("/organizations", organizationHandler.ListOrganizations)
 		r.Post("/invitations/accept", invitationHandler.AcceptInvitation)
+		r.Post("/invitations/{token}/accept", invitationHandler.AcceptInvitationByToken)
 
 		r.Route("/organizations/{organization_id}", func(r chi.Router) {
 			r.With(customMiddleware.OrganizationAuthMiddleware(orgService, "read")).

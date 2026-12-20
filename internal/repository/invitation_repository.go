@@ -37,6 +37,7 @@ func scanInvitation(row pgx.Row) (*OrganizationInvitation, error) {
 	err := row.Scan(
 		&inv.ID,
 		&inv.OrganizationID,
+		&inv.OrganizationName,
 		&inv.Email,
 		&inv.Role,
 		&inv.TokenHash,
@@ -44,13 +45,39 @@ func scanInvitation(row pgx.Row) (*OrganizationInvitation, error) {
 		&inv.ExpiresAt,
 		&inv.AcceptedAt,
 		&inv.RevokedAt,
+		&inv.DeliveryStatus,
+		&inv.ProviderMessageID,
+		&inv.DeliveryError,
+		&inv.DeliveryAttemptedAt,
+		&inv.DeliveredAt,
 		&inv.CreatedAt,
+		&inv.UpdatedAt,
 	)
 	if err != nil {
 		return nil, err
 	}
 	return &inv, nil
 }
+
+const invitationSelectColumns = `
+	i.id,
+	i.organization_id,
+	o.organization_name,
+	i.email,
+	i.role,
+	i.token_hash,
+	i.invited_by,
+	i.expires_at,
+	i.accepted_at,
+	i.revoked_at,
+	i.delivery_status,
+	i.provider_message_id,
+	i.delivery_error,
+	i.delivery_attempted_at,
+	i.delivered_at,
+	i.created_at,
+	i.updated_at
+`
 
 // CreateInvitation creates a new invitation for an email not yet in the organization.
 func (r *InvitationRepository) CreateInvitation(
@@ -85,7 +112,8 @@ func (r *InvitationRepository) CreateInvitation(
 	// Expire-revoke stale pending invitations for this email so re-inviting after expiry works.
 	const revokeExpiredQuery = `
 		UPDATE organization_invitations
-		SET revoked_at = NOW()
+		SET revoked_at = NOW(),
+			updated_at = NOW()
 		WHERE organization_id = $1
 		  AND LOWER(email) = LOWER($2)
 		  AND accepted_at IS NULL
@@ -97,26 +125,29 @@ func (r *InvitationRepository) CreateInvitation(
 	}
 
 	const insertQuery = `
-		INSERT INTO organization_invitations (
-			organization_id,
-			email,
-			role,
-			token_hash,
-			invited_by,
-			expires_at
+		WITH inserted AS (
+			INSERT INTO organization_invitations (
+				organization_id,
+				email,
+				role,
+				token_hash,
+				invited_by,
+				expires_at
+			)
+			VALUES ($1, $2, $3, $4, $5, $6)
+			RETURNING
+				id, organization_id, email, role, token_hash, invited_by,
+				expires_at, accepted_at, revoked_at, delivery_status,
+				provider_message_id, delivery_error, delivery_attempted_at,
+				delivered_at, created_at, updated_at
 		)
-		VALUES ($1, $2, $3, $4, $5, $6)
-		RETURNING
-			id,
-			organization_id,
-			email,
-			role,
-			token_hash,
-			invited_by,
-			expires_at,
-			accepted_at,
-			revoked_at,
-			created_at
+		SELECT
+			i.id, i.organization_id, o.organization_name, i.email, i.role, i.token_hash, i.invited_by,
+			i.expires_at, i.accepted_at, i.revoked_at, i.delivery_status,
+			i.provider_message_id, i.delivery_error, i.delivery_attempted_at,
+			i.delivered_at, i.created_at, i.updated_at
+		FROM inserted i
+		INNER JOIN organizations o ON o.id = i.organization_id
 	`
 
 	created, err := scanInvitation(tx.QueryRow(
@@ -145,21 +176,12 @@ func (r *InvitationRepository) CreateInvitation(
 
 // ListInvitations returns all invitations for an organization ordered newest first.
 func (r *InvitationRepository) ListInvitations(ctx context.Context, organizationID string) ([]OrganizationInvitation, error) {
-	const query = `
-		SELECT
-			id,
-			organization_id,
-			email,
-			role,
-			token_hash,
-			invited_by,
-			expires_at,
-			accepted_at,
-			revoked_at,
-			created_at
-		FROM organization_invitations
-		WHERE organization_id = $1
-		ORDER BY created_at DESC, id DESC
+	query := `
+		SELECT ` + invitationSelectColumns + `
+		FROM organization_invitations i
+		INNER JOIN organizations o ON o.id = i.organization_id
+		WHERE i.organization_id = $1
+		ORDER BY i.created_at DESC, i.id DESC
 	`
 
 	rows, err := database.Conn(ctx, r.pool).Query(ctx, query, organizationID)
@@ -194,22 +216,13 @@ func (r *InvitationRepository) RevokeInvitation(ctx context.Context, organizatio
 		_ = tx.Rollback(ctx)
 	}()
 
-	const selectQuery = `
-		SELECT
-			id,
-			organization_id,
-			email,
-			role,
-			token_hash,
-			invited_by,
-			expires_at,
-			accepted_at,
-			revoked_at,
-			created_at
-		FROM organization_invitations
-		WHERE organization_id = $1
-		  AND id = $2
-		FOR UPDATE
+	selectQuery := `
+		SELECT ` + invitationSelectColumns + `
+		FROM organization_invitations i
+		INNER JOIN organizations o ON o.id = i.organization_id
+		WHERE i.organization_id = $1
+		  AND i.id = $2
+		FOR UPDATE OF i
 	`
 	inv, err := scanInvitation(tx.QueryRow(ctx, selectQuery, organizationID, invitationID))
 	if err != nil {
@@ -228,7 +241,7 @@ func (r *InvitationRepository) RevokeInvitation(ctx context.Context, organizatio
 
 	if _, err := tx.Exec(
 		ctx,
-		`UPDATE organization_invitations SET revoked_at = NOW() WHERE organization_id = $1 AND id = $2`,
+		`UPDATE organization_invitations SET revoked_at = NOW(), updated_at = NOW() WHERE organization_id = $1 AND id = $2`,
 		organizationID,
 		invitationID,
 	); err != nil {
@@ -255,21 +268,12 @@ func (r *InvitationRepository) AcceptInvitation(
 		_ = tx.Rollback(ctx)
 	}()
 
-	const selectQuery = `
-		SELECT
-			id,
-			organization_id,
-			email,
-			role,
-			token_hash,
-			invited_by,
-			expires_at,
-			accepted_at,
-			revoked_at,
-			created_at
-		FROM organization_invitations
-		WHERE token_hash = $1
-		FOR UPDATE
+	selectQuery := `
+		SELECT ` + invitationSelectColumns + `
+		FROM organization_invitations i
+		INNER JOIN organizations o ON o.id = i.organization_id
+		WHERE i.token_hash = $1
+		FOR UPDATE OF i
 	`
 	inv, err := scanInvitation(tx.QueryRow(ctx, selectQuery, tokenHash))
 	if err != nil {
@@ -305,7 +309,7 @@ func (r *InvitationRepository) AcceptInvitation(
 
 	if _, err := tx.Exec(
 		ctx,
-		`UPDATE organization_invitations SET accepted_at = NOW() WHERE id = $1`,
+		`UPDATE organization_invitations SET accepted_at = NOW(), updated_at = NOW() WHERE id = $1`,
 		inv.ID,
 	); err != nil {
 		return nil, fmt.Errorf("mark invitation accepted: %w", err)
@@ -335,4 +339,114 @@ func (r *InvitationRepository) AcceptInvitation(
 	}
 
 	return &member, nil
+}
+
+// GetInvitationByID returns an invitation with organization details by its UUID.
+func (r *InvitationRepository) GetInvitationByID(ctx context.Context, invitationID string) (*OrganizationInvitation, error) {
+	query := `
+		SELECT ` + invitationSelectColumns + `
+		FROM organization_invitations i
+		INNER JOIN organizations o ON o.id = i.organization_id
+		WHERE i.id = $1
+	`
+	inv, err := scanInvitation(database.Conn(ctx, r.pool).QueryRow(ctx, query, invitationID))
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, ErrInvitationNotFound
+		}
+		return nil, fmt.Errorf("get invitation by id: %w", err)
+	}
+	return inv, nil
+}
+
+// GetInvitationByTokenHash looks up an invitation with organization details by its SHA-256 token hash.
+func (r *InvitationRepository) GetInvitationByTokenHash(ctx context.Context, tokenHash string) (*OrganizationInvitation, error) {
+	query := `
+		SELECT ` + invitationSelectColumns + `
+		FROM organization_invitations i
+		INNER JOIN organizations o ON o.id = i.organization_id
+		WHERE i.token_hash = $1
+	`
+	inv, err := scanInvitation(database.Conn(ctx, r.pool).QueryRow(ctx, query, tokenHash))
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, ErrInvitationNotFound
+		}
+		return nil, fmt.Errorf("get invitation by token hash: %w", err)
+	}
+	return inv, nil
+}
+
+// MarkInvitationDeliveryProcessing transitions an unsent invitation's delivery status to processing.
+func (r *InvitationRepository) MarkInvitationDeliveryProcessing(ctx context.Context, invitationID string) error {
+	const query = `
+		UPDATE organization_invitations
+		SET delivery_status = 'processing',
+			delivery_attempted_at = NOW(),
+			updated_at = NOW()
+		WHERE id = $1
+		  AND delivery_status <> 'sent'
+	`
+	tag, err := database.Conn(ctx, r.pool).Exec(ctx, query, invitationID)
+	if err != nil {
+		return fmt.Errorf("mark invitation delivery processing: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		// Check whether the invitation does not exist vs already sent.
+		var exists bool
+		if err := database.Conn(ctx, r.pool).QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM organization_invitations WHERE id = $1)`, invitationID).Scan(&exists); err != nil {
+			return fmt.Errorf("verify invitation existence: %w", err)
+		}
+		if !exists {
+			return ErrInvitationNotFound
+		}
+	}
+	return nil
+}
+
+// MarkInvitationDeliverySent records successful email dispatch and the provider's message ID.
+func (r *InvitationRepository) MarkInvitationDeliverySent(ctx context.Context, invitationID, providerMessageID string) error {
+	const query = `
+		UPDATE organization_invitations
+		SET delivery_status = 'sent',
+			provider_message_id = NULLIF($2, ''),
+			delivery_error = NULL,
+			delivered_at = NOW(),
+			updated_at = NOW()
+		WHERE id = $1
+	`
+	tag, err := database.Conn(ctx, r.pool).Exec(ctx, query, invitationID, providerMessageID)
+	if err != nil {
+		return fmt.Errorf("mark invitation delivery sent: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrInvitationNotFound
+	}
+	return nil
+}
+
+// MarkInvitationDeliveryFailed records an email delivery failure reason on the invitation.
+func (r *InvitationRepository) MarkInvitationDeliveryFailed(ctx context.Context, invitationID, errMsg string) error {
+	const query = `
+		UPDATE organization_invitations
+		SET delivery_status = 'failed',
+			delivery_error = $2,
+			updated_at = NOW()
+		WHERE id = $1
+		  AND delivery_status <> 'sent'
+	`
+	tag, err := database.Conn(ctx, r.pool).Exec(ctx, query, invitationID, errMsg)
+	if err != nil {
+		return fmt.Errorf("mark invitation delivery failed: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		var exists bool
+		if err := database.Conn(ctx, r.pool).QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM organization_invitations WHERE id = $1)`, invitationID).Scan(&exists); err != nil {
+			return fmt.Errorf("verify invitation existence: %w", err)
+		}
+		if !exists {
+			return ErrInvitationNotFound
+		}
+	}
+	return nil
 }

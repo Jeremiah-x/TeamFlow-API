@@ -24,15 +24,31 @@ type AcceptInvitationRequest struct {
 }
 
 type InvitationResponse struct {
-	ID             string     `json:"id"`
-	OrganizationID string     `json:"organization_id"`
-	Email          string     `json:"email"`
-	Role           string     `json:"role"`
-	InvitedBy      *string    `json:"invited_by"`
-	ExpiresAt      time.Time  `json:"expires_at"`
-	AcceptedAt     *time.Time `json:"accepted_at"`
-	RevokedAt      *time.Time `json:"revoked_at"`
-	CreatedAt      time.Time  `json:"created_at"`
+	ID                string     `json:"id"`
+	OrganizationID    string     `json:"organization_id"`
+	OrganizationName  string     `json:"organization_name,omitempty"`
+	Email             string     `json:"email"`
+	Role              string     `json:"role"`
+	Status            string     `json:"status"`
+	DeliveryStatus    string     `json:"delivery_status"`
+	ProviderMessageID *string    `json:"provider_message_id,omitempty"`
+	DeliveryError     *string    `json:"delivery_error,omitempty"`
+	InvitedBy         *string    `json:"invited_by"`
+	ExpiresAt         time.Time  `json:"expires_at"`
+	AcceptedAt        *time.Time `json:"accepted_at"`
+	RevokedAt         *time.Time `json:"revoked_at"`
+	DeliveredAt       *time.Time `json:"delivered_at,omitempty"`
+	CreatedAt         time.Time  `json:"created_at"`
+}
+
+type InvitationPreviewResponse struct {
+	ID               string    `json:"id"`
+	OrganizationID   string    `json:"organization_id"`
+	OrganizationName string    `json:"organization_name"`
+	Email            string    `json:"email"`
+	Role             string    `json:"role"`
+	Status           string    `json:"status"`
+	ExpiresAt        time.Time `json:"expires_at"`
 }
 
 type CreateInvitationResponse struct {
@@ -50,6 +66,7 @@ type InvitationService interface {
 	ListInvitations(ctx context.Context, actorUserID, organizationID string) ([]repository.OrganizationInvitation, error)
 	RevokeInvitation(ctx context.Context, actorUserID, organizationID, invitationID string) error
 	AcceptInvitation(ctx context.Context, actorUserID, rawToken string) (*repository.OrganizationMember, error)
+	GetInvitationByToken(ctx context.Context, rawToken string) (*repository.OrganizationInvitation, error)
 }
 
 type InvitationHandler struct {
@@ -151,6 +168,43 @@ func (h *InvitationHandler) AcceptInvitation(w http.ResponseWriter, r *http.Requ
 	writeInvitationJSON(w, http.StatusOK, toOrganizationMemberResponse(member))
 }
 
+func (h *InvitationHandler) GetInvitationByToken(w http.ResponseWriter, r *http.Request) {
+	rawToken := chi.URLParam(r, "token")
+
+	inv, err := h.invService.GetInvitationByToken(r.Context(), rawToken)
+	if err != nil {
+		handleInvitationServiceError(w, err, "get invitation")
+		return
+	}
+
+	writeInvitationJSON(w, http.StatusOK, InvitationPreviewResponse{
+		ID:               inv.ID.String(),
+		OrganizationID:   inv.OrganizationID.String(),
+		OrganizationName: inv.OrganizationName,
+		Email:            inv.Email,
+		Role:             inv.Role,
+		Status:           computeInvitationStatus(inv),
+		ExpiresAt:        inv.ExpiresAt.Time,
+	})
+}
+
+func (h *InvitationHandler) AcceptInvitationByToken(w http.ResponseWriter, r *http.Request) {
+	actorUserID, ok := middleware.GetUserID(r.Context())
+	if !ok || actorUserID == "" {
+		writeInvitationError(w, http.StatusUnauthorized, "unauthorized")
+		return
+	}
+
+	rawToken := chi.URLParam(r, "token")
+	member, err := h.invService.AcceptInvitation(r.Context(), actorUserID, rawToken)
+	if err != nil {
+		handleInvitationServiceError(w, err, "accept invitation")
+		return
+	}
+
+	writeInvitationJSON(w, http.StatusOK, toOrganizationMemberResponse(member))
+}
+
 func handleInvitationServiceError(w http.ResponseWriter, err error, operation string) {
 	switch {
 	case errors.Is(err, service.ErrInvalidUserID):
@@ -185,6 +239,19 @@ func handleInvitationServiceError(w http.ResponseWriter, err error, operation st
 	}
 }
 
+func computeInvitationStatus(inv *repository.OrganizationInvitation) string {
+	switch {
+	case inv.RevokedAt.Valid:
+		return "revoked"
+	case inv.AcceptedAt.Valid:
+		return "accepted"
+	case inv.ExpiresAt.Valid && !inv.ExpiresAt.Time.After(time.Now().UTC()):
+		return "expired"
+	default:
+		return "pending"
+	}
+}
+
 func toInvitationResponse(inv *repository.OrganizationInvitation) InvitationResponse {
 	var invitedBy *string
 	if inv.InvitedBy.Valid {
@@ -204,16 +271,45 @@ func toInvitationResponse(inv *repository.OrganizationInvitation) InvitationResp
 		revokedAt = &t
 	}
 
+	var deliveredAt *time.Time
+	if inv.DeliveredAt.Valid {
+		t := inv.DeliveredAt.Time
+		deliveredAt = &t
+	}
+
+	var providerMessageID *string
+	if inv.ProviderMessageID.Valid && inv.ProviderMessageID.String != "" {
+		v := inv.ProviderMessageID.String
+		providerMessageID = &v
+	}
+
+	var deliveryError *string
+	if inv.DeliveryError.Valid && inv.DeliveryError.String != "" {
+		v := inv.DeliveryError.String
+		deliveryError = &v
+	}
+
+	deliveryStatus := inv.DeliveryStatus
+	if deliveryStatus == "" {
+		deliveryStatus = repository.InvitationDeliveryPending
+	}
+
 	return InvitationResponse{
-		ID:             inv.ID.String(),
-		OrganizationID: inv.OrganizationID.String(),
-		Email:          inv.Email,
-		Role:           inv.Role,
-		InvitedBy:      invitedBy,
-		ExpiresAt:      inv.ExpiresAt.Time,
-		AcceptedAt:     acceptedAt,
-		RevokedAt:      revokedAt,
-		CreatedAt:      inv.CreatedAt.Time,
+		ID:                inv.ID.String(),
+		OrganizationID:    inv.OrganizationID.String(),
+		OrganizationName:  inv.OrganizationName,
+		Email:             inv.Email,
+		Role:              inv.Role,
+		Status:            computeInvitationStatus(inv),
+		DeliveryStatus:    deliveryStatus,
+		ProviderMessageID: providerMessageID,
+		DeliveryError:     deliveryError,
+		InvitedBy:         invitedBy,
+		ExpiresAt:         inv.ExpiresAt.Time,
+		AcceptedAt:        acceptedAt,
+		RevokedAt:         revokedAt,
+		DeliveredAt:       deliveredAt,
+		CreatedAt:         inv.CreatedAt.Time,
 	}
 }
 

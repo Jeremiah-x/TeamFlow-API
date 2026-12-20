@@ -16,12 +16,19 @@ import (
 type FakeInvitationRepository struct {
 	CreatedInv     repository.OrganizationInvitation
 	Invitations    []repository.OrganizationInvitation
+	Invitation     *repository.OrganizationInvitation
 	Member         *repository.OrganizationMember
 	Err            error
+	MarkErr        error
 	CreateCalls    int
 	ListCalls      int
 	RevokeCalls    int
 	AcceptCalls    int
+	GetByIDCalls   int
+	GetByHashCalls int
+	ProcessingIDs  []string
+	SentCalls      []struct{ ID, MsgID string }
+	FailedCalls    []struct{ ID, Err string }
 	ReceivedOrgID  string
 	ReceivedInvID  string
 	ReceivedHash   string
@@ -64,6 +71,45 @@ func (f *FakeInvitationRepository) AcceptInvitation(ctx context.Context, tokenHa
 		return nil, f.Err
 	}
 	return f.Member, nil
+}
+
+func (f *FakeInvitationRepository) GetInvitationByID(ctx context.Context, invitationID string) (*repository.OrganizationInvitation, error) {
+	f.GetByIDCalls++
+	f.ReceivedInvID = invitationID
+	if f.Err != nil {
+		return nil, f.Err
+	}
+	if f.Invitation == nil {
+		return nil, repository.ErrInvitationNotFound
+	}
+	return f.Invitation, nil
+}
+
+func (f *FakeInvitationRepository) GetInvitationByTokenHash(ctx context.Context, tokenHash string) (*repository.OrganizationInvitation, error) {
+	f.GetByHashCalls++
+	f.ReceivedHash = tokenHash
+	if f.Err != nil {
+		return nil, f.Err
+	}
+	if f.Invitation == nil {
+		return nil, repository.ErrInvitationNotFound
+	}
+	return f.Invitation, nil
+}
+
+func (f *FakeInvitationRepository) MarkInvitationDeliveryProcessing(ctx context.Context, invitationID string) error {
+	f.ProcessingIDs = append(f.ProcessingIDs, invitationID)
+	return f.MarkErr
+}
+
+func (f *FakeInvitationRepository) MarkInvitationDeliverySent(ctx context.Context, invitationID, providerMessageID string) error {
+	f.SentCalls = append(f.SentCalls, struct{ ID, MsgID string }{ID: invitationID, MsgID: providerMessageID})
+	return f.MarkErr
+}
+
+func (f *FakeInvitationRepository) MarkInvitationDeliveryFailed(ctx context.Context, invitationID, errMsg string) error {
+	f.FailedCalls = append(f.FailedCalls, struct{ ID, Err string }{ID: invitationID, Err: errMsg})
+	return f.MarkErr
 }
 
 type FakeInvitationUserReader struct {

@@ -16,6 +16,9 @@ func TestLoad_DefaultValues(t *testing.T) {
 	t.Setenv("CACHE_PROJECT_TTL", "")
 	t.Setenv("CACHE_ROLE_TTL", "")
 	t.Setenv("WORKER_CONCURRENCY", "")
+	t.Setenv("RESEND_API_KEY", "")
+	t.Setenv("EMAIL_FROM", "")
+	t.Setenv("APP_BASE_URL", "")
 
 	cfg, err := Load()
 	if err != nil {
@@ -46,6 +49,12 @@ func TestLoad_DefaultValues(t *testing.T) {
 	if cfg.WorkerConcurrency != 10 {
 		t.Fatalf("expected WorkerConcurrency 10 got %d", cfg.WorkerConcurrency)
 	}
+	if cfg.EmailFrom != "onboarding@resend.dev" {
+		t.Fatalf("expected default EmailFrom onboarding@resend.dev got %q", cfg.EmailFrom)
+	}
+	if cfg.AppBaseURL != "http://localhost:3000" {
+		t.Fatalf("expected default AppBaseURL http://localhost:3000 got %q", cfg.AppBaseURL)
+	}
 }
 
 func TestLoad_CustomValues(t *testing.T) {
@@ -60,6 +69,9 @@ func TestLoad_CustomValues(t *testing.T) {
 	t.Setenv("CACHE_PROJECT_TTL", "3m")
 	t.Setenv("CACHE_ROLE_TTL", "30s")
 	t.Setenv("WORKER_CONCURRENCY", "20")
+	t.Setenv("RESEND_API_KEY", "re_test_123")
+	t.Setenv("EMAIL_FROM", "TeamFlow <noreply@teamflow.dev>")
+	t.Setenv("APP_BASE_URL", "https://app.teamflow.dev/")
 
 	cfg, err := Load()
 	if err != nil {
@@ -89,6 +101,9 @@ func TestLoad_CustomValues(t *testing.T) {
 	}
 	if cfg.WorkerConcurrency != 20 {
 		t.Fatalf("expected WorkerConcurrency 20 got %d", cfg.WorkerConcurrency)
+	}
+	if cfg.ResendAPIKey != "re_test_123" || cfg.EmailFrom != "TeamFlow <noreply@teamflow.dev>" || cfg.AppBaseURL != "https://app.teamflow.dev" {
+		t.Fatalf("unexpected email settings: %+v", cfg)
 	}
 }
 

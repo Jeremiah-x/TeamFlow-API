@@ -37,17 +37,31 @@ type OrganizationMember struct {
 	JoinedAt       pgtype.Timestamptz
 }
 
+const (
+	InvitationDeliveryPending    = "pending"
+	InvitationDeliveryProcessing = "processing"
+	InvitationDeliverySent       = "sent"
+	InvitationDeliveryFailed     = "failed"
+)
+
 type OrganizationInvitation struct {
-	ID             pgtype.UUID
-	OrganizationID pgtype.UUID
-	Email          string
-	Role           string
-	TokenHash      string
-	InvitedBy      pgtype.UUID
-	ExpiresAt      pgtype.Timestamptz
-	AcceptedAt     pgtype.Timestamptz
-	RevokedAt      pgtype.Timestamptz
-	CreatedAt      pgtype.Timestamptz
+	ID                  pgtype.UUID
+	OrganizationID      pgtype.UUID
+	OrganizationName    string
+	Email               string
+	Role                string
+	TokenHash           string
+	InvitedBy           pgtype.UUID
+	ExpiresAt           pgtype.Timestamptz
+	AcceptedAt          pgtype.Timestamptz
+	RevokedAt           pgtype.Timestamptz
+	DeliveryStatus      string
+	ProviderMessageID   pgtype.Text
+	DeliveryError       pgtype.Text
+	DeliveryAttemptedAt pgtype.Timestamptz
+	DeliveredAt         pgtype.Timestamptz
+	CreatedAt           pgtype.Timestamptz
+	UpdatedAt           pgtype.Timestamptz
 }
 
 type TaskComment struct {
