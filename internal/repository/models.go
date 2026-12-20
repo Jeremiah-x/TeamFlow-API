@@ -82,3 +82,41 @@ type RefreshToken struct {
 	ReplacedBy pgtype.UUID
 	CreatedAt  pgtype.Timestamptz
 }
+
+type ProjectMetrics struct {
+	Total  int
+	Active int
+}
+
+type TaskStatusMetrics struct {
+	Todo       int
+	InProgress int
+	InReview   int
+	Completed  int
+	Cancelled  int
+}
+
+type TaskPriorityMetrics struct {
+	Low    int
+	Medium int
+	High   int
+	Urgent int
+}
+
+type TaskMetrics struct {
+	Total      int
+	Overdue    int
+	DueToday   int
+	ByStatus   TaskStatusMetrics
+	ByPriority TaskPriorityMetrics
+}
+
+type TeamMetrics struct {
+	TotalMembers int
+}
+
+type OrganizationDashboardMetrics struct {
+	Projects ProjectMetrics
+	Tasks    TaskMetrics
+	Team     TeamMetrics
+}

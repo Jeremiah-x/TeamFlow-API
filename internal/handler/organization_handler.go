@@ -45,6 +45,44 @@ type OrganizationMemberResponse struct {
 	JoinedAt       time.Time `json:"joined_at"`
 }
 
+type ProjectMetricsResponse struct {
+	Total  int `json:"total"`
+	Active int `json:"active"`
+}
+
+type TaskStatusMetricsResponse struct {
+	Todo       int `json:"todo"`
+	InProgress int `json:"in_progress"`
+	InReview   int `json:"in_review"`
+	Completed  int `json:"completed"`
+	Cancelled  int `json:"cancelled"`
+}
+
+type TaskPriorityMetricsResponse struct {
+	Low    int `json:"low"`
+	Medium int `json:"medium"`
+	High   int `json:"high"`
+	Urgent int `json:"urgent"`
+}
+
+type TaskMetricsResponse struct {
+	Total      int                         `json:"total"`
+	Overdue    int                         `json:"overdue"`
+	DueToday   int                         `json:"due_today"`
+	ByStatus   TaskStatusMetricsResponse   `json:"by_status"`
+	ByPriority TaskPriorityMetricsResponse `json:"by_priority"`
+}
+
+type TeamMetricsResponse struct {
+	TotalMembers int `json:"total_members"`
+}
+
+type DashboardMetricsResponse struct {
+	Projects ProjectMetricsResponse `json:"projects"`
+	Tasks    TaskMetricsResponse    `json:"tasks"`
+	Team     TeamMetricsResponse    `json:"team"`
+}
+
 type OrganizationErrorResponse struct {
 	Error string `json:"error"`
 }
@@ -61,6 +99,7 @@ type OrganizationService interface {
 	UpdateMemberRole(ctx context.Context, actorUserID, organizationID, targetUserID, role string) (*repository.OrganizationMember, error)
 	RemoveMember(ctx context.Context, organizationID, targetUserID string) error
 	LeaveOrganization(ctx context.Context, actorUserID, organizationID string) error
+	GetDashboardMetrics(ctx context.Context, organizationID string) (*repository.OrganizationDashboardMetrics, error)
 }
 
 type OrganizationHandler struct {
@@ -236,6 +275,44 @@ func (h *OrganizationHandler) LeaveOrganization(w http.ResponseWriter, r *http.R
 	}
 
 	w.WriteHeader(http.StatusNoContent)
+}
+
+func (h *OrganizationHandler) GetDashboardMetrics(w http.ResponseWriter, r *http.Request) {
+	organizationID := chi.URLParam(r, "organization_id")
+
+	metrics, err := h.orgService.GetDashboardMetrics(r.Context(), organizationID)
+	if err != nil {
+		handleOrganizationServiceError(w, err, "retrieve dashboard metrics")
+		return
+	}
+
+	writeOrganizationJSON(w, http.StatusOK, DashboardMetricsResponse{
+		Projects: ProjectMetricsResponse{
+			Total:  metrics.Projects.Total,
+			Active: metrics.Projects.Active,
+		},
+		Tasks: TaskMetricsResponse{
+			Total:    metrics.Tasks.Total,
+			Overdue:  metrics.Tasks.Overdue,
+			DueToday: metrics.Tasks.DueToday,
+			ByStatus: TaskStatusMetricsResponse{
+				Todo:       metrics.Tasks.ByStatus.Todo,
+				InProgress: metrics.Tasks.ByStatus.InProgress,
+				InReview:   metrics.Tasks.ByStatus.InReview,
+				Completed:  metrics.Tasks.ByStatus.Completed,
+				Cancelled:  metrics.Tasks.ByStatus.Cancelled,
+			},
+			ByPriority: TaskPriorityMetricsResponse{
+				Low:    metrics.Tasks.ByPriority.Low,
+				Medium: metrics.Tasks.ByPriority.Medium,
+				High:   metrics.Tasks.ByPriority.High,
+				Urgent: metrics.Tasks.ByPriority.Urgent,
+			},
+		},
+		Team: TeamMetricsResponse{
+			TotalMembers: metrics.Team.TotalMembers,
+		},
+	})
 }
 
 func decodeOrgJSONBody(w http.ResponseWriter, r *http.Request, dst any) bool {

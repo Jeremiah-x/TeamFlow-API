@@ -45,6 +45,7 @@ var (
 	ErrInvalidAssigneeID   = errors.New("invalid assignee ID")
 	ErrAssigneeNotMember   = errors.New("assignee is not a member of this organization")
 	ErrInvalidPagination   = errors.New("invalid pagination parameters")
+	ErrInvalidDateFilter   = errors.New("invalid due date filter")
 	ErrNoTaskFieldsToUpdate = errors.New("at least one field must be provided")
 )
 
@@ -59,6 +60,7 @@ type TaskRepository interface {
 	CreateTask(ctx context.Context, task repository.Task) (*repository.Task, error)
 	GetTaskByID(ctx context.Context, organizationID, projectID, taskID string) (*repository.Task, error)
 	ListTasks(ctx context.Context, filter repository.TaskListFilter) ([]repository.Task, int, error)
+	ListOrganizationTasks(ctx context.Context, filter repository.TaskListFilter) ([]repository.OrganizationTask, int, error)
 	UpdateTask(ctx context.Context, organizationID, projectID, taskID string, params repository.TaskUpdateParams) (*repository.Task, error)
 	DeleteTask(ctx context.Context, organizationID, projectID, taskID string) error
 }
@@ -115,12 +117,21 @@ type ListTasksInput struct {
 	Priority       string
 	AssigneeID     string
 	Search         string
+	DueBefore      *time.Time
+	DueAfter       *time.Time
 	Limit          *int
 	Offset         *int
 }
 
 type TaskListResult struct {
 	Tasks  []repository.Task
+	Limit  int
+	Offset int
+	Total  int
+}
+
+type OrganizationTaskListResult struct {
+	Tasks  []repository.OrganizationTask
 	Limit  int
 	Offset int
 	Total  int
@@ -309,74 +320,103 @@ func (s *TaskService) GetTaskByID(ctx context.Context, organizationID, projectID
 	return task, nil
 }
 
-func (s *TaskService) ListTasks(ctx context.Context, input ListTasksInput) (*TaskListResult, error) {
+func validateTaskListInput(input ListTasksInput, requireProjectID bool) (repository.TaskListFilter, error) {
 	orgID, err := parseUUIDString(input.OrganizationID, ErrInvalidOrganizationID)
 	if err != nil {
-		return nil, err
+		return repository.TaskListFilter{}, err
 	}
 
-	projID, err := parseUUIDString(input.ProjectID, ErrInvalidProjectID)
-	if err != nil {
-		return nil, err
+	var projIDStr string
+	trimmedProjID := strings.TrimSpace(input.ProjectID)
+	if requireProjectID || trimmedProjID != "" {
+		projID, err := parseUUIDString(trimmedProjID, ErrInvalidProjectID)
+		if err != nil {
+			return repository.TaskListFilter{}, err
+		}
+		projIDStr = projID.String()
 	}
 
 	status := strings.TrimSpace(input.Status)
 	if status != "" && !isValidTaskStatus(status) {
-		return nil, ErrInvalidTaskStatus
+		return repository.TaskListFilter{}, ErrInvalidTaskStatus
 	}
 
 	priority := strings.TrimSpace(input.Priority)
 	if priority != "" && !isValidTaskPriority(priority) {
-		return nil, ErrInvalidTaskPriority
+		return repository.TaskListFilter{}, ErrInvalidTaskPriority
 	}
 
 	assigneeIDStr := strings.TrimSpace(input.AssigneeID)
 	if assigneeIDStr != "" {
 		parsedAssignee, err := parseUUIDString(assigneeIDStr, ErrInvalidAssigneeID)
 		if err != nil {
-			return nil, err
+			return repository.TaskListFilter{}, err
 		}
 		assigneeIDStr = parsedAssignee.String()
 	}
 
-	limit := DefaultTaskLimit
-	if input.Limit != nil {
-		if *input.Limit <= 0 || *input.Limit > MaxTaskLimit {
-			return nil, ErrInvalidPagination
-		}
-		limit = *input.Limit
+	if input.DueBefore != nil && input.DueAfter != nil && input.DueAfter.After(*input.DueBefore) {
+		return repository.TaskListFilter{}, ErrInvalidDateFilter
 	}
 
-	offset := 0
-	if input.Offset != nil {
-		if *input.Offset < 0 {
-			return nil, ErrInvalidPagination
-		}
-		offset = *input.Offset
+	limit, offset, err := parsePagination(input.Limit, input.Offset, DefaultTaskLimit, MaxTaskLimit)
+	if err != nil {
+		return repository.TaskListFilter{}, err
 	}
 
-	if err := s.verifyProjectExists(ctx, orgID.String(), projID.String()); err != nil {
-		return nil, err
-	}
-
-	tasks, total, err := s.taskRepo.ListTasks(ctx, repository.TaskListFilter{
+	return repository.TaskListFilter{
 		OrganizationID: orgID.String(),
-		ProjectID:      projID.String(),
+		ProjectID:      projIDStr,
 		Status:         status,
 		Priority:       priority,
 		AssigneeID:     assigneeIDStr,
 		Search:         strings.TrimSpace(input.Search),
+		DueBefore:      input.DueBefore,
+		DueAfter:       input.DueAfter,
 		Limit:          limit,
 		Offset:         offset,
-	})
+	}, nil
+}
+
+func (s *TaskService) ListTasks(ctx context.Context, input ListTasksInput) (*TaskListResult, error) {
+	filter, err := validateTaskListInput(input, true)
+	if err != nil {
+		return nil, err
+	}
+
+	if err := s.verifyProjectExists(ctx, filter.OrganizationID, filter.ProjectID); err != nil {
+		return nil, err
+	}
+
+	tasks, total, err := s.taskRepo.ListTasks(ctx, filter)
 	if err != nil {
 		return nil, fmt.Errorf("list tasks: %w", err)
 	}
 
 	return &TaskListResult{
 		Tasks:  tasks,
-		Limit:  limit,
-		Offset: offset,
+		Limit:  filter.Limit,
+		Offset: filter.Offset,
+		Total:  total,
+	}, nil
+}
+
+// ListOrganizationTasks returns paginated, filtered tasks across all projects in an organization.
+func (s *TaskService) ListOrganizationTasks(ctx context.Context, input ListTasksInput) (*OrganizationTaskListResult, error) {
+	filter, err := validateTaskListInput(input, false)
+	if err != nil {
+		return nil, err
+	}
+
+	tasks, total, err := s.taskRepo.ListOrganizationTasks(ctx, filter)
+	if err != nil {
+		return nil, fmt.Errorf("list organization tasks: %w", err)
+	}
+
+	return &OrganizationTaskListResult{
+		Tasks:  tasks,
+		Limit:  filter.Limit,
+		Offset: filter.Offset,
 		Total:  total,
 	}, nil
 }

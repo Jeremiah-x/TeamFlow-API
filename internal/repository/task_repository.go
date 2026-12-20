@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
@@ -26,6 +27,16 @@ type Task struct {
 	UpdatedAt      pgtype.Timestamptz
 }
 
+type TaskProjectSummary struct {
+	ID   pgtype.UUID
+	Name string
+}
+
+type OrganizationTask struct {
+	Task
+	Project TaskProjectSummary
+}
+
 type TaskListFilter struct {
 	OrganizationID string
 	ProjectID      string
@@ -33,6 +44,8 @@ type TaskListFilter struct {
 	Priority       string
 	AssigneeID     string
 	Search         string
+	DueBefore      *time.Time
+	DueAfter       *time.Time
 	Limit          int
 	Offset         int
 }
@@ -173,42 +186,64 @@ func (r *TaskRepository) GetTaskByID(
 
 var searchReplacer = strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
 
-// ListTasks retrieves filtered and paginated tasks scoped to an organization and project.
-func (r *TaskRepository) ListTasks(
-	ctx context.Context,
-	filter TaskListFilter,
-) ([]Task, int, error) {
+func buildTaskFilterConditions(filter TaskListFilter, alias string) (string, []any) {
+	prefix := ""
+	if alias != "" {
+		prefix = alias + "."
+	}
+
 	conditions := []string{
-		"organization_id = $1",
-		"project_id = $2",
+		prefix + "organization_id = $1",
 	}
 	args := []any{
 		filter.OrganizationID,
-		filter.ProjectID,
+	}
+
+	if filter.ProjectID != "" {
+		args = append(args, filter.ProjectID)
+		conditions = append(conditions, fmt.Sprintf("%sproject_id = $%d", prefix, len(args)))
 	}
 
 	if filter.Status != "" {
 		args = append(args, filter.Status)
-		conditions = append(conditions, fmt.Sprintf("status = $%d", len(args)))
+		conditions = append(conditions, fmt.Sprintf("%sstatus = $%d", prefix, len(args)))
 	}
 
 	if filter.Priority != "" {
 		args = append(args, filter.Priority)
-		conditions = append(conditions, fmt.Sprintf("priority = $%d", len(args)))
+		conditions = append(conditions, fmt.Sprintf("%spriority = $%d", prefix, len(args)))
 	}
 
 	if filter.AssigneeID != "" {
 		args = append(args, filter.AssigneeID)
-		conditions = append(conditions, fmt.Sprintf("assignee_id = $%d", len(args)))
+		conditions = append(conditions, fmt.Sprintf("%sassignee_id = $%d", prefix, len(args)))
 	}
 
 	if filter.Search != "" {
 		escaped := searchReplacer.Replace(filter.Search)
 		args = append(args, "%"+escaped+"%")
-		conditions = append(conditions, fmt.Sprintf(`title ILIKE $%d ESCAPE '\'`, len(args)))
+		conditions = append(conditions, fmt.Sprintf(`%stitle ILIKE $%d ESCAPE '\'`, prefix, len(args)))
 	}
 
-	whereClause := strings.Join(conditions, " AND ")
+	if filter.DueBefore != nil {
+		args = append(args, *filter.DueBefore)
+		conditions = append(conditions, fmt.Sprintf("%sdue_date < $%d", prefix, len(args)))
+	}
+
+	if filter.DueAfter != nil {
+		args = append(args, *filter.DueAfter)
+		conditions = append(conditions, fmt.Sprintf("%sdue_date > $%d", prefix, len(args)))
+	}
+
+	return strings.Join(conditions, " AND "), args
+}
+
+// ListTasks retrieves filtered and paginated tasks scoped to an organization and project.
+func (r *TaskRepository) ListTasks(
+	ctx context.Context,
+	filter TaskListFilter,
+) ([]Task, int, error) {
+	whereClause, args := buildTaskFilterConditions(filter, "")
 
 	countQuery := "SELECT COUNT(*) FROM tasks WHERE " + whereClause
 
@@ -261,6 +296,89 @@ func (r *TaskRepository) ListTasks(
 
 	if err := rows.Err(); err != nil {
 		return nil, 0, fmt.Errorf("failed to iterate tasks: %w", err)
+	}
+
+	return tasks, total, nil
+}
+
+// ListOrganizationTasks retrieves filtered and paginated tasks across all projects in an organization,
+// joined with each task's owning project summary.
+func (r *TaskRepository) ListOrganizationTasks(
+	ctx context.Context,
+	filter TaskListFilter,
+) ([]OrganizationTask, int, error) {
+	whereClause, args := buildTaskFilterConditions(filter, "t")
+
+	countQuery := "SELECT COUNT(*) FROM tasks t WHERE " + whereClause
+
+	var total int
+	if err := database.Conn(ctx, r.pool).QueryRow(ctx, countQuery, args...).Scan(&total); err != nil {
+		return nil, 0, fmt.Errorf("failed to count organization tasks: %w", err)
+	}
+
+	if total == 0 {
+		return make([]OrganizationTask, 0), 0, nil
+	}
+
+	limitArgPos := len(args) + 1
+	offsetArgPos := len(args) + 2
+	listArgs := append(args, filter.Limit, filter.Offset)
+
+	listQuery := fmt.Sprintf(`
+        SELECT
+            t.id,
+            t.organization_id,
+            t.project_id,
+            p.id,
+            p.name,
+            t.title,
+            COALESCE(t.description, ''),
+            t.status,
+            t.priority,
+            t.assignee_id,
+            t.due_date,
+            t.created_at,
+            t.updated_at
+        FROM tasks t
+        INNER JOIN projects p
+            ON p.organization_id = t.organization_id
+           AND p.id = t.project_id
+        WHERE %s
+        ORDER BY t.created_at DESC, t.id DESC
+        LIMIT $%d OFFSET $%d
+    `, whereClause, limitArgPos, offsetArgPos)
+
+	rows, err := database.Conn(ctx, r.pool).Query(ctx, listQuery, listArgs...)
+	if err != nil {
+		return nil, 0, fmt.Errorf("failed to list organization tasks: %w", err)
+	}
+	defer rows.Close()
+
+	tasks := make([]OrganizationTask, 0)
+	for rows.Next() {
+		var item OrganizationTask
+		if err := rows.Scan(
+			&item.ID,
+			&item.OrganizationID,
+			&item.ProjectID,
+			&item.Project.ID,
+			&item.Project.Name,
+			&item.Title,
+			&item.Description,
+			&item.Status,
+			&item.Priority,
+			&item.AssigneeID,
+			&item.DueDate,
+			&item.CreatedAt,
+			&item.UpdatedAt,
+		); err != nil {
+			return nil, 0, fmt.Errorf("failed to scan organization task: %w", err)
+		}
+		tasks = append(tasks, item)
+	}
+
+	if err := rows.Err(); err != nil {
+		return nil, 0, fmt.Errorf("failed to iterate organization tasks: %w", err)
 	}
 
 	return tasks, total, nil

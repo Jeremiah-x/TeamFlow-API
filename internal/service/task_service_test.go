@@ -15,11 +15,13 @@ import (
 type FakeTaskRepository struct {
 	Task        *repository.Task
 	Tasks       []repository.Task
+	OrgTasks    []repository.OrganizationTask
 	Total       int
 	Err         error
 	CreateCalls int
 	GetCalls    int
 	ListCalls   int
+	ListOrgCall int
 	UpdateCalls int
 	DeleteCalls int
 
@@ -61,6 +63,15 @@ func (f *FakeTaskRepository) ListTasks(ctx context.Context, filter repository.Ta
 		return nil, 0, f.Err
 	}
 	return f.Tasks, f.Total, nil
+}
+
+func (f *FakeTaskRepository) ListOrganizationTasks(ctx context.Context, filter repository.TaskListFilter) ([]repository.OrganizationTask, int, error) {
+	f.ListOrgCall++
+	f.ReceivedFilter = filter
+	if f.Err != nil {
+		return nil, 0, f.Err
+	}
+	return f.OrgTasks, f.Total, nil
 }
 
 func (f *FakeTaskRepository) UpdateTask(ctx context.Context, organizationID, projectID, taskID string, params repository.TaskUpdateParams) (*repository.Task, error) {
@@ -588,6 +599,80 @@ func TestTaskService_DeleteTask(t *testing.T) {
 		srv := service.NewTaskService(taskRepo, &FakeTaskProjectReader{}, &FakeTaskOrgReader{})
 		if err := srv.DeleteTask(ctx, taskTestOrgID, taskTestProjID, taskTestID); !errors.Is(err, service.ErrTaskNotFound) {
 			t.Fatalf("expected ErrTaskNotFound, got %v", err)
+		}
+	})
+}
+
+func TestTaskService_ListOrganizationTasks(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("applies defaults and forwards optional filters without requiring project_id", func(t *testing.T) {
+		dueBefore := time.Date(2026, 12, 31, 0, 0, 0, 0, time.UTC)
+		dueAfter := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+
+		taskRepo := &FakeTaskRepository{
+			OrgTasks: []repository.OrganizationTask{
+				{
+					Task:    repository.Task{Title: "Org-wide task"},
+					Project: repository.TaskProjectSummary{Name: "Website"},
+				},
+			},
+			Total: 1,
+		}
+		srv := service.NewTaskService(taskRepo, &FakeTaskProjectReader{}, &FakeTaskOrgReader{})
+
+		res, err := srv.ListOrganizationTasks(ctx, service.ListTasksInput{
+			OrganizationID: taskTestOrgID,
+			ProjectID:      taskTestProjID,
+			Status:         "in_progress",
+			Priority:       "high",
+			AssigneeID:     taskTestUserID,
+			Search:         "  wide  ",
+			DueBefore:      &dueBefore,
+			DueAfter:       &dueAfter,
+		})
+		if err != nil {
+			t.Fatalf("ListOrganizationTasks failed: %v", err)
+		}
+		if res.Limit != service.DefaultTaskLimit || res.Offset != 0 || res.Total != 1 || len(res.Tasks) != 1 {
+			t.Fatalf("unexpected result: %+v", res)
+		}
+		if taskRepo.ListOrgCall != 1 || taskRepo.ReceivedFilter.ProjectID != taskTestProjID || taskRepo.ReceivedFilter.Search != "wide" {
+			t.Errorf("unexpected repo call/filter: calls=%d filter=%+v", taskRepo.ListOrgCall, taskRepo.ReceivedFilter)
+		}
+	})
+
+	t.Run("validates invalid filters, date ranges, and pagination", func(t *testing.T) {
+		dueEarly := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+		dueLate := time.Date(2026, 12, 10, 0, 0, 0, 0, time.UTC)
+
+		cases := []struct {
+			name    string
+			input   service.ListTasksInput
+			wantErr error
+		}{
+			{"invalid org ID", service.ListTasksInput{OrganizationID: "bad"}, service.ErrInvalidOrganizationID},
+			{"invalid optional project ID", service.ListTasksInput{OrganizationID: taskTestOrgID, ProjectID: "bad"}, service.ErrInvalidProjectID},
+			{"invalid status", service.ListTasksInput{OrganizationID: taskTestOrgID, Status: "unknown"}, service.ErrInvalidTaskStatus},
+			{"invalid priority", service.ListTasksInput{OrganizationID: taskTestOrgID, Priority: "unknown"}, service.ErrInvalidTaskPriority},
+			{"invalid assignee", service.ListTasksInput{OrganizationID: taskTestOrgID, AssigneeID: "bad"}, service.ErrInvalidAssigneeID},
+			{"due_after after due_before", service.ListTasksInput{OrganizationID: taskTestOrgID, DueAfter: &dueLate, DueBefore: &dueEarly}, service.ErrInvalidDateFilter},
+			{"limit out of range", service.ListTasksInput{OrganizationID: taskTestOrgID, Limit: intPtr(101)}, service.ErrInvalidPagination},
+			{"negative offset", service.ListTasksInput{OrganizationID: taskTestOrgID, Offset: intPtr(-1)}, service.ErrInvalidPagination},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				taskRepo := &FakeTaskRepository{}
+				srv := service.NewTaskService(taskRepo, &FakeTaskProjectReader{}, &FakeTaskOrgReader{})
+				_, err := srv.ListOrganizationTasks(ctx, tc.input)
+				if !errors.Is(err, tc.wantErr) {
+					t.Fatalf("expected %v, got %v", tc.wantErr, err)
+				}
+				if taskRepo.ListOrgCall != 0 {
+					t.Errorf("expected repo not to be called on invalid input")
+				}
+			})
 		}
 	})
 }

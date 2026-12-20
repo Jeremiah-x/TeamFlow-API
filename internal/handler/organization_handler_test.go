@@ -23,6 +23,7 @@ type FakeOrganizationService struct {
 	Orgs    []repository.Organization
 	Member  *repository.OrganizationMember
 	Members []repository.OrganizationMember
+	Metrics *repository.OrganizationDashboardMetrics
 	Err     error
 
 	CreateCalls      int
@@ -35,6 +36,7 @@ type FakeOrganizationService struct {
 	UpdateRoleCalls  int
 	RemoveCalls      int
 	LeaveCalls       int
+	MetricsCalls     int
 
 	ReceivedActorID string
 	ReceivedOrgID   string
@@ -120,6 +122,12 @@ func (f *FakeOrganizationService) LeaveOrganization(ctx context.Context, actorUs
 	return f.Err
 }
 
+func (f *FakeOrganizationService) GetDashboardMetrics(ctx context.Context, organizationID string) (*repository.OrganizationDashboardMetrics, error) {
+	f.MetricsCalls++
+	f.ReceivedOrgID = organizationID
+	return f.Metrics, f.Err
+}
+
 func newOrgTestRouter(svc *FakeOrganizationService) http.Handler {
 	h := handler.NewOrganizationHandler(svc)
 	r := chi.NewRouter()
@@ -129,6 +137,7 @@ func newOrgTestRouter(svc *FakeOrganizationService) http.Handler {
 	r.Get("/organizations/{organization_id}", h.GetOrganizationByID)
 	r.Put("/organizations/{organization_id}", h.UpdateOrganization)
 	r.Delete("/organizations/{organization_id}", h.DeleteOrganization)
+	r.Get("/organizations/{organization_id}/dashboard/metrics", h.GetDashboardMetrics)
 	r.Get("/organizations/{organization_id}/members", h.ListMembers)
 	r.Delete("/organizations/{organization_id}/members/me", h.LeaveOrganization)
 	r.Get("/organizations/{organization_id}/members/{user_id}", h.GetMember)
@@ -295,6 +304,71 @@ func TestOrganizationHandler_Memberships(t *testing.T) {
 		rec = executeAuthedOrgRequest(r, http.MethodGet, "/organizations/"+orgID+"/members/"+targetID, "", actorID)
 		if rec.Code != http.StatusNotFound {
 			t.Fatalf("expected 404 for missing member, got %d", rec.Code)
+		}
+	})
+}
+
+func TestOrganizationHandler_GetDashboardMetrics(t *testing.T) {
+	const actorID = "11111111-1111-1111-1111-111111111111"
+	const orgID = "11000000-0000-0000-0000-000000000000"
+
+	t.Run("returns full dashboard metrics payload", func(t *testing.T) {
+		svc := &FakeOrganizationService{
+			Metrics: &repository.OrganizationDashboardMetrics{
+				Projects: repository.ProjectMetrics{Total: 4, Active: 4},
+				Tasks: repository.TaskMetrics{
+					Total:    12,
+					Overdue:  3,
+					DueToday: 2,
+					ByStatus: repository.TaskStatusMetrics{
+						Todo:       4,
+						InProgress: 3,
+						InReview:   2,
+						Completed:  2,
+						Cancelled:  1,
+					},
+					ByPriority: repository.TaskPriorityMetrics{
+						Low:    2,
+						Medium: 5,
+						High:   3,
+						Urgent: 2,
+					},
+				},
+				Team: repository.TeamMetrics{TotalMembers: 6},
+			},
+		}
+		r := newOrgTestRouter(svc)
+
+		rec := executeAuthedOrgRequest(r, http.MethodGet, "/organizations/"+orgID+"/dashboard/metrics", "", actorID)
+		if rec.Code != http.StatusOK || svc.MetricsCalls != 1 {
+			t.Fatalf("expected 200, got %d (%s)", rec.Code, rec.Body.String())
+		}
+
+		var resp handler.DashboardMetricsResponse
+		if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+			t.Fatal(err)
+		}
+		if resp.Projects.Total != 4 || resp.Projects.Active != 4 ||
+			resp.Tasks.Total != 12 || resp.Tasks.Overdue != 3 || resp.Tasks.DueToday != 2 ||
+			resp.Tasks.ByStatus.InProgress != 3 || resp.Tasks.ByPriority.Urgent != 2 ||
+			resp.Team.TotalMembers != 6 {
+			t.Fatalf("unexpected dashboard metrics response: %+v", resp)
+		}
+	})
+
+	t.Run("maps invalid org ID and internal errors safely", func(t *testing.T) {
+		svc := &FakeOrganizationService{Err: service.ErrInvalidOrganizationID}
+		r := newOrgTestRouter(svc)
+
+		rec := executeAuthedOrgRequest(r, http.MethodGet, "/organizations/bad-id/dashboard/metrics", "", actorID)
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("expected 400, got %d", rec.Code)
+		}
+
+		svc.Err = errors.New("secret sql error")
+		rec = executeAuthedOrgRequest(r, http.MethodGet, "/organizations/"+orgID+"/dashboard/metrics", "", actorID)
+		if rec.Code != http.StatusInternalServerError || strings.Contains(rec.Body.String(), "secret sql error") {
+			t.Fatalf("expected sanitized 500, got %d (%s)", rec.Code, rec.Body.String())
 		}
 	})
 }

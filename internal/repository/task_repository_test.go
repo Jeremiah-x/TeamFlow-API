@@ -539,3 +539,98 @@ func TestDeleteTask_AndCascades(t *testing.T) {
 		t.Fatalf("expected cascaded task to be deleted, got %v", err)
 	}
 }
+
+func TestListOrganizationTasks(t *testing.T) {
+	env := setupTaskTestEnv(t)
+	ctx := context.Background()
+
+	orgAID := createTestOrganization(t, env.pool)
+	orgBID := createTestOrganization(t, env.pool)
+	projA1 := createTestProject(t, env.projectRepo, orgAID, "Alpha Website")
+	projA2 := createTestProject(t, env.projectRepo, orgAID, "Mobile App")
+	projB := createTestProject(t, env.projectRepo, orgBID, "Other Org Project")
+
+	user1 := createTestUserAndMember(t, env.pool, orgAID, "member")
+	user2 := createTestUserAndMember(t, env.pool, orgAID, "admin")
+
+	dueEarly := time.Date(2026, 12, 22, 10, 0, 0, 0, time.UTC)
+	dueMid := time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC)
+	dueLate := time.Date(2026, 12, 30, 15, 0, 0, 0, time.UTC)
+
+	t1 := createTestTask(t, env.taskRepo, orgAID, projA1.ID.String(), "Build Auth API", "in_progress", "high", parseUUID(t, user1), pgtype.Timestamptz{Time: dueEarly, Valid: true})
+	time.Sleep(5 * time.Millisecond)
+	t2 := createTestTask(t, env.taskRepo, orgAID, projA2.ID.String(), "Design Auth UI", "in_progress", "urgent", parseUUID(t, user1), pgtype.Timestamptz{Time: dueMid, Valid: true})
+	time.Sleep(5 * time.Millisecond)
+	t3 := createTestTask(t, env.taskRepo, orgAID, projA2.ID.String(), "Release Checklist", "todo", "low", parseUUID(t, user2), pgtype.Timestamptz{Time: dueLate, Valid: true})
+
+	// Task in orgB must never appear in orgA queries.
+	createTestTask(t, env.taskRepo, orgBID, projB.ID.String(), "Other Org Auth", "in_progress", "high", pgtype.UUID{}, pgtype.Timestamptz{Time: dueMid, Valid: true})
+
+	t.Run("aggregates tasks across multiple projects with project info and pagination", func(t *testing.T) {
+		items, total, err := env.taskRepo.ListOrganizationTasks(ctx, repository.TaskListFilter{
+			OrganizationID: orgAID,
+			Limit:          2,
+			Offset:         0,
+		})
+		if err != nil {
+			t.Fatalf("ListOrganizationTasks failed: %v", err)
+		}
+		if total != 3 || len(items) != 2 {
+			t.Fatalf("expected total=3 len=2, got total=%d len=%d", total, len(items))
+		}
+		// Newest first: t3 (Mobile App), then t2 (Mobile App)
+		if items[0].ID != t3.ID || items[0].Project.Name != "Mobile App" || items[0].Project.ID != projA2.ID {
+			t.Errorf("unexpected first item: %+v", items[0])
+		}
+		if items[1].ID != t2.ID {
+			t.Errorf("expected second item to be t2, got %s", items[1].ID.String())
+		}
+	})
+
+	t.Run("filters by project, status, priority, assignee, search, and due date bounds", func(t *testing.T) {
+		after := time.Date(2026, 12, 23, 0, 0, 0, 0, time.UTC)
+		before := time.Date(2026, 12, 26, 0, 0, 0, 0, time.UTC)
+
+		items, total, err := env.taskRepo.ListOrganizationTasks(ctx, repository.TaskListFilter{
+			OrganizationID: orgAID,
+			ProjectID:      projA2.ID.String(),
+			Status:         "in_progress",
+			Priority:       "urgent",
+			AssigneeID:     user1,
+			Search:         "Auth",
+			DueAfter:       &after,
+			DueBefore:      &before,
+			Limit:          20,
+			Offset:         0,
+		})
+		if err != nil {
+			t.Fatalf("ListOrganizationTasks filtered failed: %v", err)
+		}
+		if total != 1 || len(items) != 1 || items[0].ID != t2.ID || items[0].Project.Name != "Mobile App" {
+			t.Fatalf("expected only t2, got total=%d items=%+v", total, items)
+		}
+
+		// Filter to projA1 returns t1 with Alpha Website project summary.
+		itemsA1, totalA1, err := env.taskRepo.ListOrganizationTasks(ctx, repository.TaskListFilter{
+			OrganizationID: orgAID,
+			ProjectID:      projA1.ID.String(),
+			Limit:          20,
+			Offset:         0,
+		})
+		if err != nil || totalA1 != 1 || len(itemsA1) != 1 || itemsA1[0].ID != t1.ID || itemsA1[0].Project.Name != "Alpha Website" {
+			t.Fatalf("unexpected projA1 filter result: total=%d err=%v items=%+v", totalA1, err, itemsA1)
+		}
+	})
+
+	t.Run("returns empty non-nil slice when no tasks match", func(t *testing.T) {
+		items, total, err := env.taskRepo.ListOrganizationTasks(ctx, repository.TaskListFilter{
+			OrganizationID: orgAID,
+			Status:         "cancelled",
+			Limit:          20,
+			Offset:         0,
+		})
+		if err != nil || items == nil || len(items) != 0 || total != 0 {
+			t.Fatalf("expected empty non-nil slice, got err=%v total=%d items=%v", err, total, items)
+		}
+	})
+}

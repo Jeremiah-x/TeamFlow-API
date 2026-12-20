@@ -353,6 +353,92 @@ func (r *OrganizationRepository) UpdateMemberRole(
 	return &updated, nil
 }
 
+// GetDashboardMetrics computes project, task, and team metrics for an organization in a single query.
+func (r *OrganizationRepository) GetDashboardMetrics(
+	ctx context.Context,
+	organizationID string,
+) (*OrganizationDashboardMetrics, error) {
+	const query = `
+		WITH project_stats AS (
+			SELECT COUNT(*)::int AS total_projects
+			FROM projects
+			WHERE organization_id = $1
+		),
+		task_stats AS (
+			SELECT
+				COUNT(*)::int AS total_tasks,
+				COUNT(*) FILTER (
+					WHERE due_date IS NOT NULL
+					  AND (due_date AT TIME ZONE 'UTC')::date < (NOW() AT TIME ZONE 'UTC')::date
+					  AND status NOT IN ('completed', 'cancelled')
+				)::int AS overdue_tasks,
+				COUNT(*) FILTER (
+					WHERE due_date IS NOT NULL
+					  AND (due_date AT TIME ZONE 'UTC')::date = (NOW() AT TIME ZONE 'UTC')::date
+				)::int AS due_today_tasks,
+				COUNT(*) FILTER (WHERE status = 'todo')::int AS status_todo,
+				COUNT(*) FILTER (WHERE status = 'in_progress')::int AS status_in_progress,
+				COUNT(*) FILTER (WHERE status = 'in_review')::int AS status_in_review,
+				COUNT(*) FILTER (WHERE status = 'completed')::int AS status_completed,
+				COUNT(*) FILTER (WHERE status = 'cancelled')::int AS status_cancelled,
+				COUNT(*) FILTER (WHERE priority = 'low')::int AS priority_low,
+				COUNT(*) FILTER (WHERE priority = 'medium')::int AS priority_medium,
+				COUNT(*) FILTER (WHERE priority = 'high')::int AS priority_high,
+				COUNT(*) FILTER (WHERE priority = 'urgent')::int AS priority_urgent
+			FROM tasks
+			WHERE organization_id = $1
+		),
+		team_stats AS (
+			SELECT COUNT(*)::int AS total_members
+			FROM organization_members
+			WHERE organization_id = $1
+		)
+		SELECT
+			p.total_projects,
+			t.total_tasks,
+			t.overdue_tasks,
+			t.due_today_tasks,
+			t.status_todo,
+			t.status_in_progress,
+			t.status_in_review,
+			t.status_completed,
+			t.status_cancelled,
+			t.priority_low,
+			t.priority_medium,
+			t.priority_high,
+			t.priority_urgent,
+			m.total_members
+		FROM project_stats p
+		CROSS JOIN task_stats t
+		CROSS JOIN team_stats m
+	`
+
+	var metrics OrganizationDashboardMetrics
+	err := database.Conn(ctx, r.pool).QueryRow(ctx, query, organizationID).Scan(
+		&metrics.Projects.Total,
+		&metrics.Tasks.Total,
+		&metrics.Tasks.Overdue,
+		&metrics.Tasks.DueToday,
+		&metrics.Tasks.ByStatus.Todo,
+		&metrics.Tasks.ByStatus.InProgress,
+		&metrics.Tasks.ByStatus.InReview,
+		&metrics.Tasks.ByStatus.Completed,
+		&metrics.Tasks.ByStatus.Cancelled,
+		&metrics.Tasks.ByPriority.Low,
+		&metrics.Tasks.ByPriority.Medium,
+		&metrics.Tasks.ByPriority.High,
+		&metrics.Tasks.ByPriority.Urgent,
+		&metrics.Team.TotalMembers,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("get organization dashboard metrics: %w", err)
+	}
+
+	metrics.Projects.Active = metrics.Projects.Total
+
+	return &metrics, nil
+}
+
 // RemoveMember removes a member from an organization transactionally while protecting the last admin.
 func (r *OrganizationRepository) RemoveMember(ctx context.Context, organizationID, userID string) error {
 	tx, err := database.Conn(ctx, r.pool).Begin(ctx)

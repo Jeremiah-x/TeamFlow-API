@@ -45,6 +45,7 @@ type OrganizationRepository interface {
 	GetMember(ctx context.Context, organizationID, userID string) (*repository.OrganizationMember, error)
 	UpdateMemberRole(ctx context.Context, organizationID, userID, role string) (*repository.OrganizationMember, error)
 	RemoveMember(ctx context.Context, organizationID, userID string) error
+	GetDashboardMetrics(ctx context.Context, organizationID string) (*repository.OrganizationDashboardMetrics, error)
 }
 
 type OrganizationService struct {
@@ -383,4 +384,19 @@ func (s *OrganizationService) RemoveMember(ctx context.Context, organizationID, 
 
 func (s *OrganizationService) LeaveOrganization(ctx context.Context, actorUserID, organizationID string) error {
 	return s.removeMemberWithAction(ctx, organizationID, actorUserID, actorUserID, "member.left")
+}
+
+// GetDashboardMetrics returns aggregated project, task, and team metrics for an organization.
+func (s *OrganizationService) GetDashboardMetrics(ctx context.Context, organizationID string) (*repository.OrganizationDashboardMetrics, error) {
+	orgUUID, err := parseUUIDString(organizationID, ErrInvalidOrganizationID)
+	if err != nil {
+		return nil, err
+	}
+
+	metrics, err := s.repo.GetDashboardMetrics(ctx, orgUUID.String())
+	if err != nil {
+		return nil, fmt.Errorf("get organization dashboard metrics: %w", err)
+	}
+
+	return metrics, nil
 }

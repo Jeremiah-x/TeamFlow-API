@@ -91,6 +91,7 @@ Full request/response schemas and status codes are documented in [`api/openapi.y
 - **Organizations & memberships**:
   - `POST /organizations`, `GET /organizations`
   - `GET /organizations/{organization_id}`, `PUT /organizations/{organization_id}`, `DELETE /organizations/{organization_id}`
+  - `GET /organizations/{organization_id}/dashboard/metrics`
   - `GET /organizations/{organization_id}/members`, `GET /organizations/{organization_id}/members/{user_id}`
   - `PUT /organizations/{organization_id}/members/{user_id}/role`, `DELETE /organizations/{organization_id}/members/{user_id}`, `DELETE /organizations/{organization_id}/members/me`
 - **Invitations**:
@@ -100,6 +101,7 @@ Full request/response schemas and status codes are documented in [`api/openapi.y
   - `POST /organizations/{organization_id}/projects`, `GET /organizations/{organization_id}/projects`
   - `GET /organizations/{organization_id}/projects/{project_id}`, `PUT /organizations/{organization_id}/projects/{project_id}`, `DELETE /organizations/{organization_id}/projects/{project_id}`
 - **Tasks**:
+  - `GET /organizations/{organization_id}/tasks` (organization-wide aggregation; supports `project_id`, `status`, `priority`, `assignee_id`, `search`, `due_before`, `due_after`, `limit`, `offset`)
   - `POST /organizations/{organization_id}/projects/{project_id}/tasks`, `GET /organizations/{organization_id}/projects/{project_id}/tasks` (supports `status`, `priority`, `assignee_id`, `search`, `limit`, `offset`)
   - `GET/PUT/DELETE /organizations/{organization_id}/projects/{project_id}/tasks/{task_id}`
   - `PATCH /organizations/{organization_id}/projects/{project_id}/tasks/{task_id}/{status|assignee|priority}`

@@ -20,8 +20,10 @@ type FakeOrganizationRepository struct {
 	Orgs          []repository.Organization
 	Member        *repository.OrganizationMember
 	Members       []repository.OrganizationMember
+	Metrics       *repository.OrganizationDashboardMetrics
 	UpdateRoleErr error
 	RemoveErr     error
+	MetricsErr    error
 
 	CreatedOrg       repository.Organization
 	ReceivedCreator  string
@@ -40,6 +42,7 @@ type FakeOrganizationRepository struct {
 	GetMemberCalls   int
 	UpdateRoleCalls  int
 	RemoveCalls      int
+	MetricsCalls     int
 }
 
 func (r *FakeOrganizationRepository) GetMemberRole(ctx context.Context, userID, organizationID string) (string, error) {
@@ -149,6 +152,18 @@ func (r *FakeOrganizationRepository) RemoveMember(ctx context.Context, organizat
 		return r.RemoveErr
 	}
 	return r.Err
+}
+
+func (r *FakeOrganizationRepository) GetDashboardMetrics(ctx context.Context, organizationID string) (*repository.OrganizationDashboardMetrics, error) {
+	r.MetricsCalls++
+	r.ReceivedOrgID = organizationID
+	if r.MetricsErr != nil {
+		return nil, r.MetricsErr
+	}
+	if r.Err != nil {
+		return nil, r.Err
+	}
+	return r.Metrics, nil
 }
 
 func TestAuthorizeAction_AdminRole(t *testing.T) {
@@ -537,6 +552,30 @@ func TestOrganizationService_CRUDAndMemberships(t *testing.T) {
 		}
 		if repo.ReceivedUserID != actorID || repo.ReceivedOrgID != orgID {
 			t.Errorf("unexpected IDs forwarded: user=%s org=%s", repo.ReceivedUserID, repo.ReceivedOrgID)
+		}
+	})
+
+	t.Run("GetDashboardMetrics validates org ID and forwards repository response", func(t *testing.T) {
+		expected := &repository.OrganizationDashboardMetrics{
+			Projects: repository.ProjectMetrics{Total: 3, Active: 3},
+			Tasks:    repository.TaskMetrics{Total: 10, Overdue: 2, DueToday: 1},
+			Team:     repository.TeamMetrics{TotalMembers: 4},
+		}
+		repo := &FakeOrganizationRepository{Metrics: expected}
+		srv := service.NewOrganizationService(repo)
+
+		got, err := srv.GetDashboardMetrics(ctx, "  "+orgID+"  ")
+		if err != nil || got != expected || repo.MetricsCalls != 1 || repo.ReceivedOrgID != orgID {
+			t.Fatalf("GetDashboardMetrics failed: err=%v got=%+v calls=%d", err, got, repo.MetricsCalls)
+		}
+
+		if _, err := srv.GetDashboardMetrics(ctx, "not-a-uuid"); !errors.Is(err, service.ErrInvalidOrganizationID) {
+			t.Fatalf("expected ErrInvalidOrganizationID, got %v", err)
+		}
+
+		repo.MetricsErr = errors.New("db outage")
+		if _, err := srv.GetDashboardMetrics(ctx, orgID); err == nil {
+			t.Fatal("expected repository error")
 		}
 	})
 }

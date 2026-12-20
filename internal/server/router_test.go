@@ -606,12 +606,13 @@ func TestProjectMutationMiddlewareChain(t *testing.T) {
 }
 
 type FakeTaskService struct {
-	Task        *repository.Task
-	ListResult  *service.TaskListResult
-	TotalCalls  int
-	LastOrgID   string
-	LastProjID  string
-	LastTaskID  string
+	Task          *repository.Task
+	ListResult    *service.TaskListResult
+	ListOrgResult *service.OrganizationTaskListResult
+	TotalCalls    int
+	LastOrgID     string
+	LastProjID    string
+	LastTaskID    string
 }
 
 func (f *FakeTaskService) CreateTask(ctx context.Context, input service.CreateTaskInput) (*repository.Task, error) {
@@ -634,6 +635,13 @@ func (f *FakeTaskService) ListTasks(ctx context.Context, input service.ListTasks
 	f.LastOrgID = input.OrganizationID
 	f.LastProjID = input.ProjectID
 	return f.ListResult, nil
+}
+
+func (f *FakeTaskService) ListOrganizationTasks(ctx context.Context, input service.ListTasksInput) (*service.OrganizationTaskListResult, error) {
+	f.TotalCalls++
+	f.LastOrgID = input.OrganizationID
+	f.LastProjID = input.ProjectID
+	return f.ListOrgResult, nil
 }
 
 func (f *FakeTaskService) UpdateTask(ctx context.Context, organizationID, projectID, taskID string, input service.UpdateTaskInput) (*repository.Task, error) {
@@ -872,6 +880,7 @@ type FakeRouterOrganizationService struct {
 	Orgs       []repository.Organization
 	Member     *repository.OrganizationMember
 	Members    []repository.OrganizationMember
+	Metrics    *repository.OrganizationDashboardMetrics
 	TotalCalls int
 	LastOrgID  string
 	LastUserID string
@@ -943,6 +952,12 @@ func (f *FakeRouterOrganizationService) LeaveOrganization(ctx context.Context, a
 	f.LastOrgID = organizationID
 	f.LastUserID = actorUserID
 	return nil
+}
+
+func (f *FakeRouterOrganizationService) GetDashboardMetrics(ctx context.Context, organizationID string) (*repository.OrganizationDashboardMetrics, error) {
+	f.TotalCalls++
+	f.LastOrgID = organizationID
+	return f.Metrics, nil
 }
 
 func TestOrganizationAndMembershipMiddlewareChain(t *testing.T) {
@@ -1027,6 +1042,13 @@ func TestOrganizationAndMembershipMiddlewareChain(t *testing.T) {
 			action:         "read",
 			expectedStatus: http.StatusNoContent,
 		},
+		{
+			name:           "get dashboard metrics",
+			method:         http.MethodGet,
+			path:           "/organizations/" + testOrgID + "/dashboard/metrics",
+			action:         "read",
+			expectedStatus: http.StatusOK,
+		},
 	}
 
 	sampleOrg := &repository.Organization{
@@ -1078,6 +1100,7 @@ func TestOrganizationAndMembershipMiddlewareChain(t *testing.T) {
 						Orgs:    []repository.Organization{*sampleOrg},
 						Member:  sampleMember,
 						Members: []repository.OrganizationMember{*sampleMember},
+						Metrics: &repository.OrganizationDashboardMetrics{},
 					}
 
 					r := server.NewRouter(
@@ -1669,5 +1692,91 @@ func TestAuthAndProfileMiddlewareChain(t *testing.T) {
 		if recAuth.Code != tc.status {
 			t.Fatalf("%s %s with JWT: expected %d, got %d (%s)", tc.method, tc.path, tc.status, recAuth.Code, recAuth.Body.String())
 		}
+	}
+}
+
+func TestOrganizationTasksMiddlewareChain(t *testing.T) {
+	path := "/organizations/" + testOrgID + "/tasks"
+	sampleTask := repository.OrganizationTask{
+		Task: repository.Task{
+			ID:             pgtype.UUID{Bytes: [16]byte{0x33}, Valid: true},
+			OrganizationID: pgtype.UUID{Bytes: [16]byte{0x67}, Valid: true},
+			ProjectID:      pgtype.UUID{Bytes: [16]byte{0x22}, Valid: true},
+			Title:          "Aggregated Task",
+			Status:         "todo",
+			Priority:       "medium",
+		},
+		Project: repository.TaskProjectSummary{
+			ID:   pgtype.UUID{Bytes: [16]byte{0x22}, Valid: true},
+			Name: "Main Project",
+		},
+	}
+
+	cases := []struct {
+		name          string
+		token         string
+		authorizerErr error
+		wantStatus    int
+		wantAuthCalls int
+		wantSvcCalls  int
+	}{
+		{name: "missing JWT", wantStatus: http.StatusUnauthorized},
+		{name: "invalid JWT", token: "invalid", wantStatus: http.StatusUnauthorized},
+		{name: "not a member", token: "valid", authorizerErr: service.ErrMembershipNotFound, wantStatus: http.StatusForbidden, wantAuthCalls: 1},
+		{name: "insufficient permissions", token: "valid", authorizerErr: service.ErrInsufficientPermissions, wantStatus: http.StatusForbidden, wantAuthCalls: 1},
+		{name: "success", token: "valid", wantStatus: http.StatusOK, wantAuthCalls: 1, wantSvcCalls: 1},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			fakeAuth := &FakeOrganizationAuthorizer{Err: tc.authorizerErr}
+			fakeTaskSvc := &FakeTaskService{
+				ListOrgResult: &service.OrganizationTaskListResult{
+					Tasks: []repository.OrganizationTask{sampleTask},
+					Limit: 20,
+					Total: 1,
+				},
+			}
+
+			r := server.NewRouter(
+				&FakePinger{},
+				&handler.AuthHandler{},
+				&handler.OrganizationHandler{},
+				&handler.InvitationHandler{},
+				handler.NewProjectHandler(&FakeProjectService{}),
+				handler.NewTaskHandler(fakeTaskSvc),
+				&handler.CommentHandler{},
+				&handler.ActivityHandler{},
+				fakeAuth,
+				testJWTSecret,
+			)
+
+			req := httptest.NewRequest(http.MethodGet, path, nil)
+			if tc.token == "valid" {
+				tok, err := auth.GenerateAccessToken(testUserID, testJWTSecret)
+				if err != nil {
+					t.Fatal(err)
+				}
+				req.Header.Set("Authorization", "Bearer "+tok)
+			} else if tc.token == "invalid" {
+				req.Header.Set("Authorization", "Bearer invalid")
+			}
+
+			rec := httptest.NewRecorder()
+			r.ServeHTTP(rec, req)
+
+			if rec.Code != tc.wantStatus {
+				t.Fatalf("expected %d, got %d (%s)", tc.wantStatus, rec.Code, rec.Body.String())
+			}
+			if fakeAuth.CallCount != tc.wantAuthCalls {
+				t.Fatalf("expected %d auth calls, got %d", tc.wantAuthCalls, fakeAuth.CallCount)
+			}
+			if tc.wantAuthCalls == 1 && fakeAuth.Action != "read" {
+				t.Errorf("expected read action, got %q", fakeAuth.Action)
+			}
+			if fakeTaskSvc.TotalCalls != tc.wantSvcCalls {
+				t.Fatalf("expected %d service calls, got %d", tc.wantSvcCalls, fakeTaskSvc.TotalCalls)
+			}
+		})
 	}
 }

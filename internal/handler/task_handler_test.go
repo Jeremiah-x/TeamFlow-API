@@ -29,10 +29,12 @@ type FakeTaskService struct {
 	GetProjID string
 	GetTaskID string
 
-	ListResult *service.TaskListResult
-	ListErr    error
-	ListCalls  int
-	ListInput  service.ListTasksInput
+	ListResult    *service.TaskListResult
+	ListOrgResult *service.OrganizationTaskListResult
+	ListErr       error
+	ListCalls     int
+	ListOrgCalls  int
+	ListInput     service.ListTasksInput
 
 	UpdateResult *repository.Task
 	UpdateErr    error
@@ -79,6 +81,12 @@ func (f *FakeTaskService) ListTasks(ctx context.Context, input service.ListTasks
 	f.ListCalls++
 	f.ListInput = input
 	return f.ListResult, f.ListErr
+}
+
+func (f *FakeTaskService) ListOrganizationTasks(ctx context.Context, input service.ListTasksInput) (*service.OrganizationTaskListResult, error) {
+	f.ListOrgCalls++
+	f.ListInput = input
+	return f.ListOrgResult, f.ListErr
 }
 
 func (f *FakeTaskService) UpdateTask(ctx context.Context, organizationID, projectID, taskID string, input service.UpdateTaskInput) (*repository.Task, error) {
@@ -154,6 +162,7 @@ func newTaskTestRouter(taskService *FakeTaskService) http.Handler {
 	h := handler.NewTaskHandler(taskService)
 	r := chi.NewRouter()
 
+	r.Get("/organizations/{organization_id}/tasks", h.ListOrganizationTasks)
 	r.Post("/organizations/{organization_id}/projects/{project_id}/tasks", h.CreateTask)
 	r.Get("/organizations/{organization_id}/projects/{project_id}/tasks", h.ListTasks)
 	r.Get("/organizations/{organization_id}/projects/{project_id}/tasks/{task_id}", h.GetTaskByID)
@@ -407,6 +416,85 @@ func TestTaskHandler_PatchAndDelete(t *testing.T) {
 		rec = executeRequest(newTaskTestRouter(fakeSvc), http.MethodDelete, taskBasePath()+"/"+testTaskID, "")
 		if rec.Code != http.StatusNotFound {
 			t.Fatalf("expected 404 on missing task delete, got %d", rec.Code)
+		}
+	})
+}
+
+func TestTaskHandler_ListOrganizationTasks(t *testing.T) {
+	task := newTestTask()
+
+	t.Run("returns paginated tasks with project summary and parses filters", func(t *testing.T) {
+		fakeSvc := &FakeTaskService{
+			ListOrgResult: &service.OrganizationTaskListResult{
+				Tasks: []repository.OrganizationTask{
+					{
+						Task: *task,
+						Project: repository.TaskProjectSummary{
+							ID:   task.ProjectID,
+							Name: "Website Redesign",
+						},
+					},
+				},
+				Limit:  20,
+				Offset: 0,
+				Total:  1,
+			},
+		}
+
+		url := "/organizations/" + testOrganizationID +
+			"/tasks?project_id=" + testProjectID +
+			"&status=todo&priority=high&assignee_id=" + testAssignID +
+			"&search=auth&due_before=2026-12-31T00:00:00Z&due_after=2026-12-01&limit=20&offset=0"
+
+		rec := executeRequest(newTaskTestRouter(fakeSvc), http.MethodGet, url, "")
+		if rec.Code != http.StatusOK || fakeSvc.ListOrgCalls != 1 {
+			t.Fatalf("expected 200, got %d (%s)", rec.Code, rec.Body.String())
+		}
+
+		if fakeSvc.ListInput.ProjectID != testProjectID ||
+			fakeSvc.ListInput.Status != "todo" ||
+			fakeSvc.ListInput.Priority != "high" ||
+			fakeSvc.ListInput.AssigneeID != testAssignID ||
+			fakeSvc.ListInput.Search != "auth" ||
+			fakeSvc.ListInput.DueBefore == nil ||
+			fakeSvc.ListInput.DueAfter == nil {
+			t.Errorf("unexpected parsed filters: %+v", fakeSvc.ListInput)
+		}
+
+		var resp handler.ListOrganizationTasksResponse
+		if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+			t.Fatal(err)
+		}
+		if len(resp.Data) != 1 || resp.Pagination.Total != 1 ||
+			resp.Data[0].Project.ID != testProjectID || resp.Data[0].Project.Name != "Website Redesign" {
+			t.Fatalf("unexpected response payload: %+v", resp)
+		}
+	})
+
+	t.Run("rejects invalid due_before, due_after, and service validation errors", func(t *testing.T) {
+		fakeSvc := &FakeTaskService{}
+		base := "/organizations/" + testOrganizationID + "/tasks"
+
+		rec := executeRequest(newTaskTestRouter(fakeSvc), http.MethodGet, base+"?due_before=not-a-date", "")
+		if rec.Code != http.StatusBadRequest || fakeSvc.ListOrgCalls != 0 {
+			t.Fatalf("expected 400 for invalid due_before, got %d", rec.Code)
+		}
+
+		rec = executeRequest(newTaskTestRouter(fakeSvc), http.MethodGet, base+"?due_after=not-a-date", "")
+		if rec.Code != http.StatusBadRequest || fakeSvc.ListOrgCalls != 0 {
+			t.Fatalf("expected 400 for invalid due_after, got %d", rec.Code)
+		}
+
+		fakeSvc.ListErr = service.ErrInvalidDateFilter
+		rec = executeRequest(newTaskTestRouter(fakeSvc), http.MethodGet, base, "")
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("expected 400 for invalid date filter, got %d", rec.Code)
+		}
+
+		fakeSvc.ListErr = errors.New("secret db failure")
+		rec = executeRequest(newTaskTestRouter(fakeSvc), http.MethodGet, base, "")
+		if rec.Code != http.StatusInternalServerError || strings.Contains(rec.Body.String(), "secret db failure") {
+			t.Fatalf("expected sanitized 500, got %d (%s)", rec.Code, rec.Body.String())
 		}
 	})
 }

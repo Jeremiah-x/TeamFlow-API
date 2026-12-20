@@ -247,3 +247,106 @@ func TestMemberships_LastAdminAndTaskUnassign(t *testing.T) {
 		t.Errorf("expected task assignee_id to be NULL after member removal, got %+v", updatedTask.AssigneeID)
 	}
 }
+
+func TestGetDashboardMetrics(t *testing.T) {
+	env := setupOrgTestEnv(t)
+	ctx := context.Background()
+
+	t.Run("empty organization returns zero counts", func(t *testing.T) {
+		emptyOrgID := createTestOrganization(t, env.pool)
+		metrics, err := env.orgRepo.GetDashboardMetrics(ctx, emptyOrgID)
+		if err != nil {
+			t.Fatalf("GetDashboardMetrics failed: %v", err)
+		}
+		if metrics.Projects.Total != 0 || metrics.Projects.Active != 0 ||
+			metrics.Tasks.Total != 0 || metrics.Tasks.Overdue != 0 || metrics.Tasks.DueToday != 0 ||
+			metrics.Team.TotalMembers != 0 {
+			t.Fatalf("expected all zero counts for empty org, got %+v", metrics)
+		}
+	})
+
+	t.Run("aggregates projects, statuses, priorities, overdue, due_today, and members scoped to org", func(t *testing.T) {
+		adminID := createTestUserAndMember(t, env.pool, "", "")
+		org, err := env.orgRepo.CreateOrganizationWithAdmin(ctx, repository.Organization{
+			Name: "Metrics Org",
+			Slug: fmt.Sprintf("metrics-org-%d", time.Now().UnixNano()),
+		}, adminID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cleanupOrg(t, env.pool, org.ID.String())
+		createTestUserAndMember(t, env.pool, org.ID.String(), "member")
+		createTestUserAndMember(t, env.pool, org.ID.String(), "viewer")
+
+		proj1 := createTestProject(t, env.projectRepo, org.ID.String(), "Metrics P1")
+		proj2 := createTestProject(t, env.projectRepo, org.ID.String(), "Metrics P2")
+
+		// Other org noise that must be excluded.
+		otherOrgID := createTestOrganization(t, env.pool)
+		createTestUserAndMember(t, env.pool, otherOrgID, "admin")
+		otherProj := createTestProject(t, env.projectRepo, otherOrgID, "Other Org P")
+		createTestTask(t, env.taskRepo, otherOrgID, otherProj.ID.String(), "Other Org Overdue", "todo", "urgent", pgtype.UUID{}, pgtype.Timestamptz{
+			Time: time.Now().UTC().Add(-48 * time.Hour), Valid: true,
+		})
+
+		nowUTC := time.Now().UTC()
+		yesterday := nowUTC.Add(-24 * time.Hour)
+		today := time.Date(nowUTC.Year(), nowUTC.Month(), nowUTC.Day(), 12, 0, 0, 0, time.UTC)
+		tomorrow := nowUTC.Add(24 * time.Hour)
+
+		// 1. Overdue todo + low
+		createTestTask(t, env.taskRepo, org.ID.String(), proj1.ID.String(), "Overdue Todo", "todo", "low", pgtype.UUID{}, pgtype.Timestamptz{Time: yesterday, Valid: true})
+		// 2. Overdue in_progress + medium
+		createTestTask(t, env.taskRepo, org.ID.String(), proj1.ID.String(), "Overdue InProgress", "in_progress", "medium", pgtype.UUID{}, pgtype.Timestamptz{Time: yesterday, Valid: true})
+		// 3. Past due_date but completed + high -> NOT overdue
+		createTestTask(t, env.taskRepo, org.ID.String(), proj1.ID.String(), "Past Completed", "completed", "high", pgtype.UUID{}, pgtype.Timestamptz{Time: yesterday, Valid: true})
+		// 4. Past due_date but cancelled + urgent -> NOT overdue
+		createTestTask(t, env.taskRepo, org.ID.String(), proj2.ID.String(), "Past Cancelled", "cancelled", "urgent", pgtype.UUID{}, pgtype.Timestamptz{Time: yesterday, Valid: true})
+		// 5. Due today in_review + high -> due_today, NOT overdue
+		createTestTask(t, env.taskRepo, org.ID.String(), proj2.ID.String(), "Due Today Review", "in_review", "high", pgtype.UUID{}, pgtype.Timestamptz{Time: today, Valid: true})
+		// 6. Future due date todo + medium -> neither overdue nor due_today
+		createTestTask(t, env.taskRepo, org.ID.String(), proj2.ID.String(), "Future Task", "todo", "medium", pgtype.UUID{}, pgtype.Timestamptz{Time: tomorrow, Valid: true})
+
+		metrics, err := env.orgRepo.GetDashboardMetrics(ctx, org.ID.String())
+		if err != nil {
+			t.Fatalf("GetDashboardMetrics failed: %v", err)
+		}
+
+		if metrics.Projects.Total != 2 || metrics.Projects.Active != 2 {
+			t.Errorf("expected 2 total/active projects, got %+v", metrics.Projects)
+		}
+		if metrics.Team.TotalMembers != 3 {
+			t.Errorf("expected 3 members, got %d", metrics.Team.TotalMembers)
+		}
+		if metrics.Tasks.Total != 6 {
+			t.Errorf("expected 6 total tasks, got %d", metrics.Tasks.Total)
+		}
+		if metrics.Tasks.Overdue != 2 {
+			t.Errorf("expected 2 overdue tasks, got %d", metrics.Tasks.Overdue)
+		}
+		if metrics.Tasks.DueToday != 1 {
+			t.Errorf("expected 1 due_today task, got %d", metrics.Tasks.DueToday)
+		}
+
+		wantStatus := repository.TaskStatusMetrics{
+			Todo:       2,
+			InProgress: 1,
+			InReview:   1,
+			Completed:  1,
+			Cancelled:  1,
+		}
+		if metrics.Tasks.ByStatus != wantStatus {
+			t.Errorf("unexpected status counts: got %+v, want %+v", metrics.Tasks.ByStatus, wantStatus)
+		}
+
+		wantPriority := repository.TaskPriorityMetrics{
+			Low:    1,
+			Medium: 2,
+			High:   2,
+			Urgent: 1,
+		}
+		if metrics.Tasks.ByPriority != wantPriority {
+			t.Errorf("unexpected priority counts: got %+v, want %+v", metrics.Tasks.ByPriority, wantPriority)
+		}
+	})
+}

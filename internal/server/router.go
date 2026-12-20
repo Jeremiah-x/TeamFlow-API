@@ -67,6 +67,10 @@ func NewRouter(
 				Put("/", organizationHandler.UpdateOrganization)
 			r.With(customMiddleware.OrganizationAuthMiddleware(orgService, "delete")).
 				Delete("/", organizationHandler.DeleteOrganization)
+			r.With(customMiddleware.OrganizationAuthMiddleware(orgService, "read")).
+				Get("/dashboard/metrics", organizationHandler.GetDashboardMetrics)
+			r.With(customMiddleware.OrganizationAuthMiddleware(orgService, "read")).
+				Get("/tasks", taskHandler.ListOrganizationTasks)
 
 			r.With(customMiddleware.OrganizationAuthMiddleware(orgService, "read")).
 				Get("/members", organizationHandler.ListMembers)

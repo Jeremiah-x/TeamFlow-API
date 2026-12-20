@@ -432,6 +432,87 @@ components:
             $ref: '#/components/schemas/TaskResponse'
         pagination:
           $ref: '#/components/schemas/Pagination'
+    TaskProjectSummary:
+      type: object
+      required: [id, name]
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+    OrganizationTaskResponse:
+      allOf:
+        - $ref: '#/components/schemas/TaskResponse'
+        - type: object
+          required: [project]
+          properties:
+            project:
+              $ref: '#/components/schemas/TaskProjectSummary'
+    ListOrganizationTasksResponse:
+      type: object
+      required: [data, pagination]
+      properties:
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/OrganizationTaskResponse'
+        pagination:
+          $ref: '#/components/schemas/Pagination'
+    DashboardMetricsResponse:
+      type: object
+      required: [projects, tasks, team]
+      properties:
+        projects:
+          type: object
+          required: [total, active]
+          properties:
+            total:
+              type: integer
+            active:
+              type: integer
+        tasks:
+          type: object
+          required: [total, overdue, due_today, by_status, by_priority]
+          properties:
+            total:
+              type: integer
+            overdue:
+              type: integer
+            due_today:
+              type: integer
+            by_status:
+              type: object
+              required: [todo, in_progress, in_review, completed, cancelled]
+              properties:
+                todo:
+                  type: integer
+                in_progress:
+                  type: integer
+                in_review:
+                  type: integer
+                completed:
+                  type: integer
+                cancelled:
+                  type: integer
+            by_priority:
+              type: object
+              required: [low, medium, high, urgent]
+              properties:
+                low:
+                  type: integer
+                medium:
+                  type: integer
+                high:
+                  type: integer
+                urgent:
+                  type: integer
+        team:
+          type: object
+          required: [total_members]
+          properties:
+            total_members:
+              type: integer
     CommentRequest:
       type: object
       required: [content]
@@ -797,6 +878,85 @@ paths:
           description: Forbidden
         '404':
           description: Not found
+
+  /organizations/{organization_id}/dashboard/metrics:
+    parameters:
+      - $ref: '#/components/parameters/OrganizationID'
+    get:
+      summary: Get organization dashboard metrics (requires read permission)
+      security:
+        - BearerAuth: []
+      responses:
+        '200':
+          description: Aggregated organization project, task, and team metrics
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DashboardMetricsResponse'
+        '400':
+          description: Invalid organization ID
+        '401':
+          description: Unauthorized
+        '403':
+          description: Forbidden
+
+  /organizations/{organization_id}/tasks:
+    parameters:
+      - $ref: '#/components/parameters/OrganizationID'
+    get:
+      summary: List tasks across all projects in an organization (requires read permission)
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: project_id
+          in: query
+          schema:
+            type: string
+            format: uuid
+        - name: status
+          in: query
+          schema:
+            type: string
+            enum: [todo, in_progress, in_review, completed, cancelled]
+        - name: priority
+          in: query
+          schema:
+            type: string
+            enum: [low, medium, high, urgent]
+        - name: assignee_id
+          in: query
+          schema:
+            type: string
+            format: uuid
+        - name: search
+          in: query
+          schema:
+            type: string
+        - name: due_before
+          in: query
+          schema:
+            type: string
+          description: RFC3339 timestamp or YYYY-MM-DD date (strictly before)
+        - name: due_after
+          in: query
+          schema:
+            type: string
+          description: RFC3339 timestamp or YYYY-MM-DD date (strictly after)
+        - $ref: '#/components/parameters/LimitParam'
+        - $ref: '#/components/parameters/OffsetParam'
+      responses:
+        '200':
+          description: Paginated organization-wide tasks with project summaries
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ListOrganizationTasksResponse'
+        '400':
+          description: Invalid filter or pagination parameter
+        '401':
+          description: Unauthorized
+        '403':
+          description: Forbidden
 
   /organizations/{organization_id}/members:
     parameters:

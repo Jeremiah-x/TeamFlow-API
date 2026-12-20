@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -101,9 +102,34 @@ type PaginationResponse struct {
 	Total  int `json:"total"`
 }
 
+type TaskProjectSummaryResponse struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
+type OrganizationTaskResponse struct {
+	ID             string                     `json:"id"`
+	OrganizationID string                     `json:"organization_id"`
+	ProjectID      string                     `json:"project_id"`
+	Project        TaskProjectSummaryResponse `json:"project"`
+	Title          string                     `json:"title"`
+	Description    string                     `json:"description"`
+	Status         string                     `json:"status"`
+	Priority       string                     `json:"priority"`
+	AssigneeID     *string                    `json:"assignee_id"`
+	DueDate        *time.Time                 `json:"due_date"`
+	CreatedAt      time.Time                  `json:"created_at"`
+	UpdatedAt      time.Time                  `json:"updated_at"`
+}
+
 type ListTasksResponse struct {
 	Data       []TaskResponse     `json:"data"`
 	Pagination PaginationResponse `json:"pagination"`
+}
+
+type ListOrganizationTasksResponse struct {
+	Data       []OrganizationTaskResponse `json:"data"`
+	Pagination PaginationResponse         `json:"pagination"`
 }
 
 type TaskErrorResponse struct {
@@ -114,6 +140,7 @@ type TaskService interface {
 	CreateTask(ctx context.Context, input service.CreateTaskInput) (*repository.Task, error)
 	GetTaskByID(ctx context.Context, organizationID, projectID, taskID string) (*repository.Task, error)
 	ListTasks(ctx context.Context, input service.ListTasksInput) (*service.TaskListResult, error)
+	ListOrganizationTasks(ctx context.Context, input service.ListTasksInput) (*service.OrganizationTaskListResult, error)
 	UpdateTask(ctx context.Context, organizationID, projectID, taskID string, input service.UpdateTaskInput) (*repository.Task, error)
 	UpdateTaskStatus(ctx context.Context, organizationID, projectID, taskID, status string) (*repository.Task, error)
 	UpdateTaskPriority(ctx context.Context, organizationID, projectID, taskID, priority string) (*repository.Task, error)
@@ -190,17 +217,14 @@ func (h *TaskHandler) GetTaskByID(w http.ResponseWriter, r *http.Request) {
 	writeTaskJSON(w, http.StatusOK, toTaskResponse(task))
 }
 
-func (h *TaskHandler) ListTasks(w http.ResponseWriter, r *http.Request) {
-	organizationID := chi.URLParam(r, "organization_id")
-	projectID := chi.URLParam(r, "project_id")
-
+func parseTaskListQuery(w http.ResponseWriter, r *http.Request, organizationID, projectID string) (service.ListTasksInput, bool) {
 	q := r.URL.Query()
 	var limitPtr *int
 	if q.Has("limit") {
 		val, err := strconv.Atoi(q.Get("limit"))
 		if err != nil {
 			writeTaskError(w, http.StatusBadRequest, "invalid limit query parameter")
-			return
+			return service.ListTasksInput{}, false
 		}
 		limitPtr = &val
 	}
@@ -210,21 +234,65 @@ func (h *TaskHandler) ListTasks(w http.ResponseWriter, r *http.Request) {
 		val, err := strconv.Atoi(q.Get("offset"))
 		if err != nil {
 			writeTaskError(w, http.StatusBadRequest, "invalid offset query parameter")
-			return
+			return service.ListTasksInput{}, false
 		}
 		offsetPtr = &val
 	}
 
-	result, err := h.taskService.ListTasks(r.Context(), service.ListTasksInput{
+	var dueBefore *time.Time
+	if raw := strings.TrimSpace(q.Get("due_before")); raw != "" {
+		parsed, err := parseDueDateQueryParam(raw)
+		if err != nil {
+			writeTaskError(w, http.StatusBadRequest, "invalid due_before query parameter")
+			return service.ListTasksInput{}, false
+		}
+		dueBefore = &parsed
+	}
+
+	var dueAfter *time.Time
+	if raw := strings.TrimSpace(q.Get("due_after")); raw != "" {
+		parsed, err := parseDueDateQueryParam(raw)
+		if err != nil {
+			writeTaskError(w, http.StatusBadRequest, "invalid due_after query parameter")
+			return service.ListTasksInput{}, false
+		}
+		dueAfter = &parsed
+	}
+
+	return service.ListTasksInput{
 		OrganizationID: organizationID,
 		ProjectID:      projectID,
 		Status:         q.Get("status"),
 		Priority:       q.Get("priority"),
 		AssigneeID:     q.Get("assignee_id"),
 		Search:         q.Get("search"),
+		DueBefore:      dueBefore,
+		DueAfter:       dueAfter,
 		Limit:          limitPtr,
 		Offset:         offsetPtr,
-	})
+	}, true
+}
+
+func parseDueDateQueryParam(raw string) (time.Time, error) {
+	if t, err := time.Parse(time.RFC3339Nano, raw); err == nil {
+		return t, nil
+	}
+	if t, err := time.Parse(time.DateOnly, raw); err == nil {
+		return t.UTC(), nil
+	}
+	return time.Time{}, errors.New("expected RFC3339 timestamp or YYYY-MM-DD date")
+}
+
+func (h *TaskHandler) ListTasks(w http.ResponseWriter, r *http.Request) {
+	organizationID := chi.URLParam(r, "organization_id")
+	projectID := chi.URLParam(r, "project_id")
+
+	input, ok := parseTaskListQuery(w, r, organizationID, projectID)
+	if !ok {
+		return
+	}
+
+	result, err := h.taskService.ListTasks(r.Context(), input)
 	if err != nil {
 		handleTaskServiceError(w, err, "retrieve tasks")
 		return
@@ -236,6 +304,36 @@ func (h *TaskHandler) ListTasks(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeTaskJSON(w, http.StatusOK, ListTasksResponse{
+		Data: items,
+		Pagination: PaginationResponse{
+			Limit:  result.Limit,
+			Offset: result.Offset,
+			Total:  result.Total,
+		},
+	})
+}
+
+func (h *TaskHandler) ListOrganizationTasks(w http.ResponseWriter, r *http.Request) {
+	organizationID := chi.URLParam(r, "organization_id")
+	projectID := r.URL.Query().Get("project_id")
+
+	input, ok := parseTaskListQuery(w, r, organizationID, projectID)
+	if !ok {
+		return
+	}
+
+	result, err := h.taskService.ListOrganizationTasks(r.Context(), input)
+	if err != nil {
+		handleTaskServiceError(w, err, "retrieve organization tasks")
+		return
+	}
+
+	items := make([]OrganizationTaskResponse, 0, len(result.Tasks))
+	for i := range result.Tasks {
+		items = append(items, toOrganizationTaskResponse(&result.Tasks[i]))
+	}
+
+	writeTaskJSON(w, http.StatusOK, ListOrganizationTasksResponse{
 		Data: items,
 		Pagination: PaginationResponse{
 			Limit:  result.Limit,
@@ -377,6 +475,8 @@ func handleTaskServiceError(w http.ResponseWriter, err error, operation string) 
 		writeTaskError(w, http.StatusBadRequest, "assignee is not a member of this organization")
 	case errors.Is(err, service.ErrInvalidPagination):
 		writeTaskError(w, http.StatusBadRequest, "invalid pagination parameters")
+	case errors.Is(err, service.ErrInvalidDateFilter):
+		writeTaskError(w, http.StatusBadRequest, "invalid due date filter")
 	case errors.Is(err, service.ErrNoTaskFieldsToUpdate):
 		writeTaskError(w, http.StatusBadRequest, "at least one field must be provided")
 	case errors.Is(err, service.ErrProjectNotFound):
@@ -414,6 +514,27 @@ func toTaskResponse(task *repository.Task) TaskResponse {
 		DueDate:        dueDate,
 		CreatedAt:      task.CreatedAt.Time,
 		UpdatedAt:      task.UpdatedAt.Time,
+	}
+}
+
+func toOrganizationTaskResponse(task *repository.OrganizationTask) OrganizationTaskResponse {
+	base := toTaskResponse(&task.Task)
+	return OrganizationTaskResponse{
+		ID:             base.ID,
+		OrganizationID: base.OrganizationID,
+		ProjectID:      base.ProjectID,
+		Project: TaskProjectSummaryResponse{
+			ID:   task.Project.ID.String(),
+			Name: task.Project.Name,
+		},
+		Title:       base.Title,
+		Description: base.Description,
+		Status:      base.Status,
+		Priority:    base.Priority,
+		AssigneeID:  base.AssigneeID,
+		DueDate:     base.DueDate,
+		CreatedAt:   base.CreatedAt,
+		UpdatedAt:   base.UpdatedAt,
 	}
 }
 
