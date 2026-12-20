@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jeremiah-x2/teamflow-api/internal/database"
+	"github.com/jeremiah-x2/teamflow-api/internal/jobs"
 	"github.com/jeremiah-x2/teamflow-api/internal/repository"
 )
 
@@ -73,12 +75,17 @@ type TaskOrganizationReader interface {
 	GetMemberRole(ctx context.Context, userID, organizationID string) (string, error)
 }
 
+type OutboxRecorder interface {
+	EnqueueOutboxEvent(ctx context.Context, event repository.OutboxEvent) (*repository.OutboxEvent, error)
+}
+
 type TaskService struct {
 	taskRepo         TaskRepository
 	projectRepo      TaskProjectReader
 	orgRepo          TaskOrganizationReader
 	txRunner         TxRunner
 	activityRecorder ActivityRecorder
+	outboxRecorder   OutboxRecorder
 }
 
 func NewTaskService(
@@ -97,6 +104,44 @@ func (s *TaskService) WithActivity(txRunner TxRunner, recorder ActivityRecorder)
 	s.txRunner = txRunner
 	s.activityRecorder = recorder
 	return s
+}
+
+func (s *TaskService) WithOutbox(txRunner TxRunner, recorder OutboxRecorder) *TaskService {
+	if txRunner != nil {
+		s.txRunner = txRunner
+	}
+	s.outboxRecorder = recorder
+	return s
+}
+
+func (s *TaskService) enqueueTaskAssignedOutbox(ctx context.Context, orgID pgtype.UUID, task *repository.Task) error {
+	if s.outboxRecorder == nil || task == nil || !task.AssigneeID.Valid {
+		return nil
+	}
+
+	payload, err := json.Marshal(jobs.ProcessNotificationPayload{
+		OrganizationID: orgID.String(),
+		UserID:         task.AssigneeID.String(),
+		Type:           "task.assigned",
+		Title:          "Task assigned",
+		Body:           fmt.Sprintf("You have been assigned to task %q", task.Title),
+		EntityID:       task.ID.String(),
+	})
+	if err != nil {
+		return fmt.Errorf("marshal task assigned outbox payload: %w", err)
+	}
+
+	if _, err := s.outboxRecorder.EnqueueOutboxEvent(ctx, repository.OutboxEvent{
+		EventType:      jobs.TypeNotificationProcess,
+		AggregateType:  "task",
+		AggregateID:    task.ID,
+		OrganizationID: orgID,
+		Payload:        payload,
+	}); err != nil {
+		return fmt.Errorf("enqueue task assigned outbox event: %w", err)
+	}
+
+	return nil
 }
 
 type CreateTaskInput struct {
@@ -275,7 +320,7 @@ func (s *TaskService) CreateTask(ctx context.Context, input CreateTaskInput) (*r
 			meta["assignee_id"] = createdTask.AssigneeID.String()
 		}
 
-		return recordActivity(
+		if err := recordActivity(
 			txCtx,
 			s.activityRecorder,
 			orgID,
@@ -284,7 +329,11 @@ func (s *TaskService) CreateTask(ctx context.Context, input CreateTaskInput) (*r
 			createdTask.ID,
 			"task.created",
 			meta,
-		)
+		); err != nil {
+			return err
+		}
+
+		return s.enqueueTaskAssignedOutbox(txCtx, orgID, createdTask)
 	})
 	if err != nil {
 		return nil, err
@@ -527,7 +576,13 @@ func (s *TaskService) UpdateTask(
 			return fmt.Errorf("update task: %w", err)
 		}
 
-		return s.recordTaskUpdateActivities(txCtx, orgID, projID, updated, params)
+		if err := s.recordTaskUpdateActivities(txCtx, orgID, projID, updated, params); err != nil {
+			return err
+		}
+		if params.AssigneeIDSet && updated.AssigneeID.Valid {
+			return s.enqueueTaskAssignedOutbox(txCtx, orgID, updated)
+		}
+		return nil
 	})
 	if err != nil {
 		return nil, err

@@ -17,8 +17,9 @@ type Pinger interface {
 }
 
 type Server struct {
-	DB    Pinger
-	Redis Pinger
+	DB                  Pinger
+	Redis               Pinger
+	NotificationHandler *handler.NotificationHandler
 }
 
 // RouterOption configures optional dependencies on Server without changing NewRouter's core signature.
@@ -28,6 +29,13 @@ type RouterOption func(*Server)
 func WithRedisHealth(redisPinger Pinger) RouterOption {
 	return func(s *Server) {
 		s.Redis = redisPinger
+	}
+}
+
+// WithNotificationHandler mounts organization-scoped notification endpoints.
+func WithNotificationHandler(h *handler.NotificationHandler) RouterOption {
+	return func(s *Server) {
+		s.NotificationHandler = h
 	}
 }
 
@@ -156,6 +164,13 @@ func NewRouter(
 				Get("/projects/{project_id}/activities", activityHandler.ListProjectActivities)
 			r.With(customMiddleware.OrganizationAuthMiddleware(orgService, "read")).
 				Get("/projects/{project_id}/tasks/{task_id}/activities", activityHandler.ListTaskActivities)
+
+			if s.NotificationHandler != nil {
+				r.With(customMiddleware.OrganizationAuthMiddleware(orgService, "read")).
+					Get("/notifications", s.NotificationHandler.ListNotifications)
+				r.With(customMiddleware.OrganizationAuthMiddleware(orgService, "read")).
+					Patch("/notifications/{notification_id}/read", s.NotificationHandler.MarkNotificationRead)
+			}
 		})
 	})
 

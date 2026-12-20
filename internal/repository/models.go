@@ -120,3 +120,42 @@ type OrganizationDashboardMetrics struct {
 	Tasks    TaskMetrics
 	Team     TeamMetrics
 }
+
+type OutboxEvent struct {
+	ID             pgtype.UUID
+	EventType      string
+	AggregateType  string
+	AggregateID    pgtype.UUID
+	OrganizationID pgtype.UUID
+	Payload        []byte
+	Status         string
+	Attempts       int
+	MaxAttempts    int
+	AvailableAt    pgtype.Timestamptz
+	LockedAt       pgtype.Timestamptz
+	LockedBy       pgtype.Text
+	CreatedAt      pgtype.Timestamptz
+	PublishedAt    pgtype.Timestamptz
+	LastError      pgtype.Text
+}
+
+type Notification struct {
+	ID             pgtype.UUID
+	OrganizationID pgtype.UUID
+	UserID         pgtype.UUID
+	SourceEventID  pgtype.UUID
+	Type           string
+	Title          string
+	Body           string
+	Data           []byte
+	ReadAt         pgtype.Timestamptz
+	CreatedAt      pgtype.Timestamptz
+}
+
+type NotificationListFilter struct {
+	OrganizationID string
+	UserID         string
+	UnreadOnly     bool
+	Limit          int
+	Offset         int
+}

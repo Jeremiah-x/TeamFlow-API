@@ -71,6 +71,7 @@ func run() error {
 
 	txManager := database.NewTxManager(pool)
 	activityRepository := repository.NewActivityRepository(pool)
+	outboxRepository := repository.NewOutboxRepository(pool)
 
 	// User dependencies
 	userRepository := repository.NewUserRepository(pool)
@@ -99,8 +100,15 @@ func run() error {
 
 	// task dependencies
 	taskRepository := repository.NewTaskRepository(pool)
-	taskService := service.NewTaskService(taskRepository, projectRepository, organizationRepository).WithActivity(txManager, activityRepository)
+	taskService := service.NewTaskService(taskRepository, projectRepository, organizationRepository).
+		WithActivity(txManager, activityRepository).
+		WithOutbox(txManager, outboxRepository)
 	taskHandler := handler.NewTaskHandler(taskService)
+
+	// notification dependencies
+	notificationRepository := repository.NewNotificationRepository(pool)
+	notificationService := service.NewNotificationService(notificationRepository, organizationRepository)
+	notificationHandler := handler.NewNotificationHandler(notificationService)
 
 	// comment dependencies
 	commentRepository := repository.NewCommentRepository(pool)
@@ -123,6 +131,7 @@ func run() error {
 		organizationService,
 		cfg.JWTSecret,
 		server.WithRedisHealth(redisCache),
+		server.WithNotificationHandler(notificationHandler),
 	)
 	addr := ":" + cfg.Port
 

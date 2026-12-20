@@ -6,13 +6,18 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"sync"
 	"syscall"
+	"time"
 
 	"github.com/jeremiah-x2/teamflow-api/internal/cache"
 	"github.com/jeremiah-x2/teamflow-api/internal/config"
 	"github.com/jeremiah-x2/teamflow-api/internal/database"
 	"github.com/jeremiah-x2/teamflow-api/internal/jobs"
 	jobhandlers "github.com/jeremiah-x2/teamflow-api/internal/jobs/handlers"
+	"github.com/jeremiah-x2/teamflow-api/internal/outbox"
+	"github.com/jeremiah-x2/teamflow-api/internal/repository"
+	"github.com/jeremiah-x2/teamflow-api/internal/service"
 )
 
 func main() {
@@ -48,8 +53,35 @@ func run(logger *slog.Logger) error {
 		}
 	}()
 
+	jobsClient, err := jobs.NewClient(redisClient)
+	if err != nil {
+		return fmt.Errorf("error initializing jobs client: %w", err)
+	}
+	defer func() {
+		if closeErr := jobsClient.Close(); closeErr != nil {
+			logger.Error("error closing jobs client", "error", closeErr)
+		}
+	}()
+
+	outboxRepo := repository.NewOutboxRepository(pool)
+	notificationRepo := repository.NewNotificationRepository(pool)
+	organizationRepo := repository.NewOrganizationRepository(pool)
+
+	notificationService := service.NewNotificationService(notificationRepo, organizationRepo)
+
+	publisher, err := outbox.NewPublisher(outboxRepo, jobsClient, outbox.Config{
+		PollInterval: 1 * time.Second,
+		BatchSize:    50,
+		StaleTimeout: 2 * time.Minute,
+		Logger:       logger,
+	})
+	if err != nil {
+		return fmt.Errorf("error initializing outbox publisher: %w", err)
+	}
+
 	mux := jobhandlers.Register(jobhandlers.Dependencies{
-		Logger: logger,
+		NotificationProcessor: notificationService,
+		Logger:                logger,
 	})
 
 	srv, err := jobs.NewServer(redisClient, jobs.ServerConfig{
@@ -67,5 +99,37 @@ func run(logger *slog.Logger) error {
 		"redis_db", cfg.RedisDB,
 	)
 
-	return jobs.RunServer(ctx, srv, mux, logger)
+	workerCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	var wg sync.WaitGroup
+	errCh := make(chan error, 2)
+
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		if err := publisher.Run(workerCtx); err != nil {
+			errCh <- err
+			cancel()
+		}
+	}()
+
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		if err := jobs.RunServer(workerCtx, srv, mux, logger); err != nil {
+			errCh <- err
+			cancel()
+		}
+	}()
+
+	wg.Wait()
+	close(errCh)
+
+	for runErr := range errCh {
+		if runErr != nil {
+			return runErr
+		}
+	}
+	return nil
 }
