@@ -79,6 +79,11 @@ type OutboxRecorder interface {
 	EnqueueOutboxEvent(ctx context.Context, event repository.OutboxEvent) (*repository.OutboxEvent, error)
 }
 
+type TaskReminderSyncer interface {
+	SyncForTask(ctx context.Context, task *repository.Task) error
+	CancelForTask(ctx context.Context, organizationID, taskID string) error
+}
+
 type TaskService struct {
 	taskRepo         TaskRepository
 	projectRepo      TaskProjectReader
@@ -86,6 +91,7 @@ type TaskService struct {
 	txRunner         TxRunner
 	activityRecorder ActivityRecorder
 	outboxRecorder   OutboxRecorder
+	reminderSyncer   TaskReminderSyncer
 }
 
 func NewTaskService(
@@ -111,6 +117,14 @@ func (s *TaskService) WithOutbox(txRunner TxRunner, recorder OutboxRecorder) *Ta
 		s.txRunner = txRunner
 	}
 	s.outboxRecorder = recorder
+	return s
+}
+
+func (s *TaskService) WithReminders(txRunner TxRunner, syncer TaskReminderSyncer) *TaskService {
+	if txRunner != nil {
+		s.txRunner = txRunner
+	}
+	s.reminderSyncer = syncer
 	return s
 }
 
@@ -333,7 +347,13 @@ func (s *TaskService) CreateTask(ctx context.Context, input CreateTaskInput) (*r
 			return err
 		}
 
-		return s.enqueueTaskAssignedOutbox(txCtx, orgID, createdTask)
+		if err := s.enqueueTaskAssignedOutbox(txCtx, orgID, createdTask); err != nil {
+			return err
+		}
+		if s.reminderSyncer != nil {
+			return s.reminderSyncer.SyncForTask(txCtx, createdTask)
+		}
+		return nil
 	})
 	if err != nil {
 		return nil, err
@@ -580,7 +600,12 @@ func (s *TaskService) UpdateTask(
 			return err
 		}
 		if params.AssigneeIDSet && updated.AssigneeID.Valid {
-			return s.enqueueTaskAssignedOutbox(txCtx, orgID, updated)
+			if err := s.enqueueTaskAssignedOutbox(txCtx, orgID, updated); err != nil {
+				return err
+			}
+		}
+		if s.reminderSyncer != nil && (params.DueDateSet || params.StatusSet || params.AssigneeIDSet) {
+			return s.reminderSyncer.SyncForTask(txCtx, updated)
 		}
 		return nil
 	})
@@ -698,6 +723,12 @@ func (s *TaskService) DeleteTask(ctx context.Context, organizationID, projectID,
 	}
 
 	return runInTx(ctx, s.txRunner, func(txCtx context.Context) error {
+		if s.reminderSyncer != nil {
+			if err := s.reminderSyncer.CancelForTask(txCtx, orgID.String(), tID.String()); err != nil {
+				return err
+			}
+		}
+
 		if err := s.taskRepo.DeleteTask(txCtx, orgID.String(), projID.String(), tID.String()); err != nil {
 			if errors.Is(err, repository.ErrTaskNotFound) {
 				return ErrTaskNotFound

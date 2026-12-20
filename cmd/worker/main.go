@@ -17,6 +17,7 @@ import (
 	"github.com/jeremiah-x2/teamflow-api/internal/jobs"
 	jobhandlers "github.com/jeremiah-x2/teamflow-api/internal/jobs/handlers"
 	"github.com/jeremiah-x2/teamflow-api/internal/outbox"
+	"github.com/jeremiah-x2/teamflow-api/internal/reminder"
 	"github.com/jeremiah-x2/teamflow-api/internal/repository"
 	"github.com/jeremiah-x2/teamflow-api/internal/service"
 )
@@ -69,6 +70,7 @@ func run(logger *slog.Logger) error {
 	organizationRepo := repository.NewOrganizationRepository(pool)
 	invitationRepo := repository.NewInvitationRepository(pool)
 	userRepo := repository.NewUserRepository(pool)
+	reminderRepo := repository.NewReminderRepository(pool)
 
 	emailProvider := email.NewResendProvider(email.ResendConfig{
 		APIKey:      cfg.ResendAPIKey,
@@ -78,6 +80,9 @@ func run(logger *slog.Logger) error {
 	notificationService := service.NewNotificationService(notificationRepo, organizationRepo)
 	invitationService := service.NewInvitationService(invitationRepo, userRepo, organizationRepo).
 		WithEmail(emailProvider, cfg.EmailFrom, cfg.AppBaseURL)
+	reminderService := service.NewReminderService(reminderRepo).
+		WithEmail(emailProvider, cfg.EmailFrom).
+		WithNotifications(notificationRepo)
 
 	publisher, err := outbox.NewPublisher(outboxRepo, jobsClient, outbox.Config{
 		PollInterval: 1 * time.Second,
@@ -89,9 +94,20 @@ func run(logger *slog.Logger) error {
 		return fmt.Errorf("error initializing outbox publisher: %w", err)
 	}
 
+	scheduler, err := reminder.NewScheduler(reminderRepo, jobsClient, reminder.Config{
+		PollInterval: 15 * time.Second,
+		BatchSize:    50,
+		StaleTimeout: 5 * time.Minute,
+		Logger:       logger,
+	})
+	if err != nil {
+		return fmt.Errorf("error initializing reminder scheduler: %w", err)
+	}
+
 	mux := jobhandlers.Register(jobhandlers.Dependencies{
 		NotificationProcessor: notificationService,
 		InvitationProcessor:   invitationService,
+		ReminderProcessor:     reminderService,
 		Logger:                logger,
 	})
 
@@ -114,12 +130,21 @@ func run(logger *slog.Logger) error {
 	defer cancel()
 
 	var wg sync.WaitGroup
-	errCh := make(chan error, 2)
+	errCh := make(chan error, 3)
 
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
 		if err := publisher.Run(workerCtx); err != nil {
+			errCh <- err
+			cancel()
+		}
+	}()
+
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		if err := scheduler.Run(workerCtx); err != nil {
 			errCh <- err
 			cancel()
 		}

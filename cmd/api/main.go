@@ -102,9 +102,12 @@ func run() error {
 
 	// task dependencies
 	taskRepository := repository.NewTaskRepository(pool)
+	reminderRepository := repository.NewReminderRepository(pool)
+	reminderService := service.NewReminderService(reminderRepository)
 	taskService := service.NewTaskService(taskRepository, projectRepository, organizationRepository).
 		WithActivity(txManager, activityRepository).
-		WithOutbox(txManager, outboxRepository)
+		WithOutbox(txManager, outboxRepository).
+		WithReminders(txManager, reminderService)
 	taskHandler := handler.NewTaskHandler(taskService)
 
 	// notification dependencies

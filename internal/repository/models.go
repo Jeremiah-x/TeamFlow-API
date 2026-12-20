@@ -173,3 +173,42 @@ type NotificationListFilter struct {
 	Limit          int
 	Offset         int
 }
+
+const (
+	ReminderTypeDue24h = "due_24h"
+
+	ReminderStatusPending   = "pending"
+	ReminderStatusQueued    = "queued"
+	ReminderStatusSent      = "sent"
+	ReminderStatusCancelled = "cancelled"
+	ReminderStatusFailed    = "failed"
+)
+
+type TaskReminder struct {
+	ID            pgtype.UUID
+	OrganizationID pgtype.UUID
+	TaskID        pgtype.UUID
+	UserID        pgtype.UUID
+	ReminderType  string
+	ScheduledAt   pgtype.Timestamptz
+	ExpectedDueAt pgtype.Timestamptz
+	Status        string
+	QueuedAt      pgtype.Timestamptz
+	SentAt        pgtype.Timestamptz
+	LastError     pgtype.Text
+	CreatedAt     pgtype.Timestamptz
+	UpdatedAt     pgtype.Timestamptz
+}
+
+type ReminderDeliveryContext struct {
+	Reminder         TaskReminder
+	TaskTitle        string
+	TaskStatus       string
+	TaskAssigneeID   pgtype.UUID
+	TaskDueDate      pgtype.Timestamptz
+	TaskExists       bool
+	OrganizationName string
+	RecipientEmail   string
+	RecipientName    string
+	IsOrgMember      bool
+}
