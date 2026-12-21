@@ -3,54 +3,61 @@ package config
 import (
 	"errors"
 	"fmt"
+	"log"
 	"net"
 	"os"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/joho/godotenv"
 )
 
 const (
-	defaultPort              = "8080"
-	defaultAppEnv            = "development"
-	defaultRedisAddr         = "localhost:6379"
-	defaultRedisDB           = 0
-	defaultCacheOrgTTL       = 5 * time.Minute
-	defaultCacheProjectTTL   = 2 * time.Minute
-	defaultCacheRoleTTL      = 1 * time.Minute
-	defaultWorkerConcurrency = 10
-	defaultEmailFrom            = "onboarding@resend.dev"
-	defaultAppBaseURL           = "http://localhost:3000"
-	defaultRateLimitAuthPerMin       = 5
-	defaultRateLimitUserPerMin       = 120
-	defaultRateLimitInvitePerHr      = 10
-	defaultRateLimitPassResetPerHr   = 5
+	defaultPort                    = "8080"
+	defaultAppEnv                  = "development"
+	defaultRedisAddr               = "localhost:6379"
+	defaultRedisDB                 = 0
+	defaultCacheOrgTTL             = 5 * time.Minute
+	defaultCacheProjectTTL         = 2 * time.Minute
+	defaultCacheRoleTTL            = 1 * time.Minute
+	defaultWorkerConcurrency       = 10
+	defaultEmailFrom               = "onboarding@resend.dev"
+	defaultAppBaseURL              = "http://localhost:3000"
+	defaultRateLimitAuthPerMin     = 5
+	defaultRateLimitUserPerMin     = 120
+	defaultRateLimitInvitePerHr    = 10
+	defaultRateLimitPassResetPerHr = 5
 )
 
 type Config struct {
-	AppEnv                      string
-	Port                        string
-	DatabaseURL                 string
-	JWTSecret                   string
-	RedisAddr                   string
-	RedisPassword               string
-	RedisDB                     int
-	CacheOrgTTL                 time.Duration
-	CacheProjectTTL             time.Duration
-	CacheRoleTTL                time.Duration
-	WorkerConcurrency           int
-	ResendAPIKey                string
-	EmailFrom                   string
-	AppBaseURL                  string
-	InternalAdminToken          string
-	RateLimitAuthPerMin         int
-	RateLimitUserPerMin         int
-	RateLimitInvitePerHour      int
-	RateLimitPassResetPerHour   int
-	RateLimitTrustedProxies     []*net.IPNet
+	AppEnv                    string
+	Port                      string
+	DatabaseURL               string
+	JWTSecret                 string
+	RedisAddr                 string
+	RedisPassword             string
+	RedisDB                   int
+	CacheOrgTTL               time.Duration
+	CacheProjectTTL           time.Duration
+	CacheRoleTTL              time.Duration
+	WorkerConcurrency         int
+	ResendAPIKey              string
+	EmailFrom                 string
+	AppBaseURL                string
+	InternalAdminToken        string
+	RateLimitAuthPerMin       int
+	RateLimitUserPerMin       int
+	RateLimitInvitePerHour    int
+	RateLimitPassResetPerHour int
+	RateLimitTrustedProxies   []*net.IPNet
 }
 
 func Load() (Config, error) {
+	if err := godotenv.Load(); err != nil {
+		log.Println("No .env file found")
+	}
+
 	port := strings.TrimSpace(os.Getenv("PORT"))
 	appEnv := strings.TrimSpace(os.Getenv("APP_ENV"))
 	databaseURL := strings.TrimSpace(os.Getenv("DATABASE_URL"))
