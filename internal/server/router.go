@@ -35,6 +35,8 @@ type Server struct {
 	InternalAdminToken  string
 	RateLimiter         ratelimit.Limiter
 	RateLimitConfig     RateLimitConfig
+	CORSConfig          *customMiddleware.CORSConfig
+	DebugRoutes         bool
 }
 
 // RouterOption configures optional dependencies on Server without changing NewRouter's core signature.
@@ -70,6 +72,23 @@ func WithRateLimiter(limiter ratelimit.Limiter, cfg RateLimitConfig) RouterOptio
 	}
 }
 
+// WithCORS enables cross-origin resource sharing using explicit allowed origins and credentials settings.
+func WithCORS(allowedOrigins []string, allowCredentials bool) RouterOption {
+	return func(s *Server) {
+		s.CORSConfig = &customMiddleware.CORSConfig{
+			AllowedOrigins:   allowedOrigins,
+			AllowCredentials: allowCredentials,
+		}
+	}
+}
+
+// WithDebugRoutes controls whether development/diagnostic routes (/slow, /hello) are registered.
+func WithDebugRoutes(enabled bool) RouterOption {
+	return func(s *Server) {
+		s.DebugRoutes = enabled
+	}
+}
+
 func NewRouter(
 	db Pinger,
 	authHandler *handler.AuthHandler,
@@ -84,7 +103,8 @@ func NewRouter(
 	opts ...RouterOption,
 ) http.Handler {
 	s := &Server{
-		DB: db,
+		DB:          db,
+		DebugRoutes: true,
 	}
 	for _, opt := range opts {
 		if opt != nil {
@@ -95,10 +115,15 @@ func NewRouter(
 	r := chi.NewRouter()
 	r.Use(middleware.Logger)
 	r.Use(middleware.Recoverer)
+	if s.CORSConfig != nil {
+		r.Use(customMiddleware.CORS(*s.CORSConfig))
+	}
 
 	r.Get("/health", s.healthHandler)
-	r.Get("/hello", s.helloHandler)
-	r.Get("/slow", s.slowHandler)
+	if s.DebugRoutes {
+		r.Get("/hello", s.helloHandler)
+		r.Get("/slow", s.slowHandler)
+	}
 
 	r.Group(func(r chi.Router) {
 		if s.RateLimiter != nil && s.RateLimitConfig.AuthPerMin > 0 {

@@ -30,9 +30,9 @@ func main() {
 }
 
 func run() error {
-	cfg, err := config.Load()
+	cfg, err := config.LoadForAPI()
 	if err != nil {
-		return fmt.Errorf("failed to load configuration %w", err)
+		return fmt.Errorf("failed to load configuration: %w", err)
 	}
 	ctx, stop := signal.NotifyContext(
 		context.Background(),
@@ -48,7 +48,15 @@ func run() error {
 	}
 	defer pool.Close()
 
-	redisClient, err := cache.NewRedisClient(ctx, cfg.RedisAddr, cfg.RedisPassword, cfg.RedisDB)
+	redisClient, err := cache.NewRedisClientWithConfig(ctx, cache.RedisConfig{
+		URL:           cfg.RedisURL,
+		Addr:          cfg.RedisAddr,
+		Username:      cfg.RedisUsername,
+		Password:      cfg.RedisPassword,
+		DB:            cfg.RedisDB,
+		TLSEnabled:    cfg.RedisTLSEnabled,
+		TLSServerName: cfg.RedisTLSServerName,
+	})
 	if err != nil {
 		return fmt.Errorf("error connecting to redis: %w", err)
 	}
@@ -158,6 +166,8 @@ func run() error {
 		server.WithRedisHealth(redisCache),
 		server.WithNotificationHandler(notificationHandler),
 		server.WithJobsHandler(jobsHandler, cfg.InternalAdminToken),
+		server.WithCORS(cfg.CORSAllowedOrigins, cfg.CORSAllowCredentials),
+		server.WithDebugRoutes(!cfg.IsProduction()),
 		server.WithRateLimiter(rateLimiter, server.RateLimitConfig{
 			AuthPerMin:       cfg.RateLimitAuthPerMin,
 			UserPerMin:       cfg.RateLimitUserPerMin,

@@ -31,7 +31,7 @@ func main() {
 }
 
 func run(logger *slog.Logger) error {
-	cfg, err := config.Load()
+	cfg, err := config.LoadForWorker()
 	if err != nil {
 		return fmt.Errorf("failed to load configuration: %w", err)
 	}
@@ -45,7 +45,15 @@ func run(logger *slog.Logger) error {
 	}
 	defer pool.Close()
 
-	redisClient, err := cache.NewRedisClient(ctx, cfg.RedisAddr, cfg.RedisPassword, cfg.RedisDB)
+	redisClient, err := cache.NewRedisClientWithConfig(ctx, cache.RedisConfig{
+		URL:           cfg.RedisURL,
+		Addr:          cfg.RedisAddr,
+		Username:      cfg.RedisUsername,
+		Password:      cfg.RedisPassword,
+		DB:            cfg.RedisDB,
+		TLSEnabled:    cfg.RedisTLSEnabled,
+		TLSServerName: cfg.RedisTLSServerName,
+	})
 	if err != nil {
 		return fmt.Errorf("error connecting to redis: %w", err)
 	}

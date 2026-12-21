@@ -390,17 +390,17 @@ func TestLoginUser_InvalidInput(t *testing.T) {
 }
 
 type FakeRefreshTokenRepository struct {
-	StoredHash       string
-	RotatedFromHash  string
-	RotatedToHash    string
-	RevokedHash      string
-	RevokeAllUserID  string
-	RotateReturnUID  string
-	Err              error
-	CreateCalls      int
-	RotateCalls      int
-	RevokeCalls      int
-	RevokeAllCalls   int
+	StoredHash      string
+	RotatedFromHash string
+	RotatedToHash   string
+	RevokedHash     string
+	RevokeAllUserID string
+	RotateReturnUID string
+	Err             error
+	CreateCalls     int
+	RotateCalls     int
+	RevokeCalls     int
+	RevokeAllCalls  int
 }
 
 func (f *FakeRefreshTokenRepository) CreateRefreshToken(ctx context.Context, userID, tokenHash string, expiresAt time.Time) (*repository.RefreshToken, error) {

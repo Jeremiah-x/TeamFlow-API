@@ -39,15 +39,15 @@ var validTaskPriorities = []string{
 }
 
 var (
-	ErrInvalidTaskID       = errors.New("invalid task ID")
-	ErrTaskNotFound        = errors.New("task not found")
-	ErrInvalidTaskTitle    = errors.New("invalid task title")
-	ErrInvalidTaskStatus   = errors.New("invalid task status")
-	ErrInvalidTaskPriority = errors.New("invalid task priority")
-	ErrInvalidAssigneeID   = errors.New("invalid assignee ID")
-	ErrAssigneeNotMember   = errors.New("assignee is not a member of this organization")
-	ErrInvalidPagination   = errors.New("invalid pagination parameters")
-	ErrInvalidDateFilter   = errors.New("invalid due date filter")
+	ErrInvalidTaskID        = errors.New("invalid task ID")
+	ErrTaskNotFound         = errors.New("task not found")
+	ErrInvalidTaskTitle     = errors.New("invalid task title")
+	ErrInvalidTaskStatus    = errors.New("invalid task status")
+	ErrInvalidTaskPriority  = errors.New("invalid task priority")
+	ErrInvalidAssigneeID    = errors.New("invalid assignee ID")
+	ErrAssigneeNotMember    = errors.New("assignee is not a member of this organization")
+	ErrInvalidPagination    = errors.New("invalid pagination parameters")
+	ErrInvalidDateFilter    = errors.New("invalid due date filter")
 	ErrNoTaskFieldsToUpdate = errors.New("at least one field must be provided")
 )
 

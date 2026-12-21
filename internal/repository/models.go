@@ -194,19 +194,19 @@ const (
 )
 
 type TaskReminder struct {
-	ID            pgtype.UUID
+	ID             pgtype.UUID
 	OrganizationID pgtype.UUID
-	TaskID        pgtype.UUID
-	UserID        pgtype.UUID
-	ReminderType  string
-	ScheduledAt   pgtype.Timestamptz
-	ExpectedDueAt pgtype.Timestamptz
-	Status        string
-	QueuedAt      pgtype.Timestamptz
-	SentAt        pgtype.Timestamptz
-	LastError     pgtype.Text
-	CreatedAt     pgtype.Timestamptz
-	UpdatedAt     pgtype.Timestamptz
+	TaskID         pgtype.UUID
+	UserID         pgtype.UUID
+	ReminderType   string
+	ScheduledAt    pgtype.Timestamptz
+	ExpectedDueAt  pgtype.Timestamptz
+	Status         string
+	QueuedAt       pgtype.Timestamptz
+	SentAt         pgtype.Timestamptz
+	LastError      pgtype.Text
+	CreatedAt      pgtype.Timestamptz
+	UpdatedAt      pgtype.Timestamptz
 }
 
 type ReminderDeliveryContext struct {

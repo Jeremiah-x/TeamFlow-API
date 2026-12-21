@@ -17,13 +17,13 @@ import (
 )
 
 type FakeUserService struct {
-	CallCount   int
-	User        *repository.User
-	Tokens      *service.AuthTokens
-	Err         error
-	LoginCalls  int
-	RefreshCall int
-	LogoutCalls int
+	CallCount       int
+	User            *repository.User
+	Tokens          *service.AuthTokens
+	Err             error
+	LoginCalls      int
+	RefreshCall     int
+	LogoutCalls     int
 	UpdateCalls     int
 	PassCalls       int
 	ForgotPassCalls int

@@ -2,9 +2,11 @@ package cache
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/redis/go-redis/v9"
@@ -15,23 +17,102 @@ const (
 	defaultOperationTimeout = 2 * time.Second
 )
 
+// RedisConfig captures Redis URL, address, authentication, DB index, and TLS options shared across cache, rate limiting, and Asynq.
+type RedisConfig struct {
+	URL           string
+	Addr          string
+	Username      string
+	Password      string
+	DB            int
+	TLSEnabled    bool
+	TLSServerName string
+	TLSConfig     *tls.Config
+}
+
+// BuildRedisOptions builds uniform *redis.Options from either a Redis URL (including rediss://) or host/DB/TLS settings.
+func BuildRedisOptions(cfg RedisConfig) (*redis.Options, error) {
+	var opts *redis.Options
+
+	if rawURL := strings.TrimSpace(cfg.URL); rawURL != "" {
+		parsed, err := redis.ParseURL(rawURL)
+		if err != nil {
+			return nil, fmt.Errorf("parse redis URL: %w", err)
+		}
+		opts = parsed
+	} else {
+		addr := strings.TrimSpace(cfg.Addr)
+		if addr == "" {
+			return nil, errors.New("redis address or URL is required")
+		}
+		opts = &redis.Options{
+			Addr:     addr,
+			Username: strings.TrimSpace(cfg.Username),
+			Password: cfg.Password,
+			DB:       cfg.DB,
+		}
+	}
+
+	if cfg.TLSConfig != nil {
+		tlsCopy := cfg.TLSConfig.Clone()
+		if tlsCopy.MinVersion < tls.VersionTLS12 {
+			tlsCopy.MinVersion = tls.VersionTLS12
+		}
+		opts.TLSConfig = tlsCopy
+	} else if cfg.TLSEnabled {
+		if opts.TLSConfig == nil {
+			opts.TLSConfig = &tls.Config{MinVersion: tls.VersionTLS12}
+		} else if opts.TLSConfig.MinVersion < tls.VersionTLS12 {
+			opts.TLSConfig.MinVersion = tls.VersionTLS12
+		}
+		if serverName := strings.TrimSpace(cfg.TLSServerName); serverName != "" {
+			opts.TLSConfig.ServerName = serverName
+		}
+	} else if opts.TLSConfig != nil {
+		if opts.TLSConfig.MinVersion < tls.VersionTLS12 {
+			opts.TLSConfig.MinVersion = tls.VersionTLS12
+		}
+		if serverName := strings.TrimSpace(cfg.TLSServerName); serverName != "" {
+			opts.TLSConfig.ServerName = serverName
+		}
+	}
+
+	if opts.DialTimeout <= 0 {
+		opts.DialTimeout = defaultConnectTimeout
+	}
+	if opts.ReadTimeout <= 0 {
+		opts.ReadTimeout = 3 * time.Second
+	}
+	if opts.WriteTimeout <= 0 {
+		opts.WriteTimeout = 3 * time.Second
+	}
+
+	return opts, nil
+}
+
 // NewRedisClient creates a configured go-redis client and verifies connectivity with Ping.
 func NewRedisClient(ctx context.Context, addr, password string, db int) (*redis.Client, error) {
-	client := redis.NewClient(&redis.Options{
-		Addr:         addr,
-		Password:     password,
-		DB:           db,
-		DialTimeout:  defaultConnectTimeout,
-		ReadTimeout:  3 * time.Second,
-		WriteTimeout: 3 * time.Second,
+	return NewRedisClientWithConfig(ctx, RedisConfig{
+		Addr:     addr,
+		Password: password,
+		DB:       db,
 	})
+}
 
-	pingCtx, cancel := context.WithTimeout(ctx, defaultConnectTimeout)
+// NewRedisClientWithConfig builds a go-redis client supporting TLS and Redis URLs (redis:// and rediss://), and verifies connectivity with Ping.
+func NewRedisClientWithConfig(ctx context.Context, cfg RedisConfig) (*redis.Client, error) {
+	opts, err := BuildRedisOptions(cfg)
+	if err != nil {
+		return nil, err
+	}
+
+	client := redis.NewClient(opts)
+
+	pingCtx, cancel := context.WithTimeout(ctx, opts.DialTimeout)
 	defer cancel()
 
 	if err := client.Ping(pingCtx).Err(); err != nil {
 		_ = client.Close()
-		return nil, fmt.Errorf("ping redis at %q (db %d): %w", addr, db, err)
+		return nil, fmt.Errorf("ping redis at %q (db %d, tls=%v): %w", opts.Addr, opts.DB, opts.TLSConfig != nil, err)
 	}
 
 	return client, nil

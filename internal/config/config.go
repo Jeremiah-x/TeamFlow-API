@@ -5,17 +5,21 @@ import (
 	"fmt"
 	"log"
 	"net"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/joho/godotenv"
+	"github.com/redis/go-redis/v9"
 )
 
 const (
 	defaultPort                    = "8080"
 	defaultAppEnv                  = "development"
+	defaultJWTSecretFallback       = "dev-jwt-secret-change-in-production"
+	minProdJWTSecretLength         = 32
 	defaultRedisAddr               = "localhost:6379"
 	defaultRedisDB                 = 0
 	defaultCacheOrgTTL             = 5 * time.Minute
@@ -30,14 +34,28 @@ const (
 	defaultRateLimitPassResetPerHr = 5
 )
 
+// Role identifies which TeamFlow executable is loading configuration so service-specific
+// production secrets can follow least privilege.
+type Role string
+
+const (
+	RoleAll    Role = "all"
+	RoleAPI    Role = "api"
+	RoleWorker Role = "worker"
+)
+
 type Config struct {
 	AppEnv                    string
 	Port                      string
 	DatabaseURL               string
 	JWTSecret                 string
+	RedisURL                  string
 	RedisAddr                 string
+	RedisUsername             string
 	RedisPassword             string
 	RedisDB                   int
+	RedisTLSEnabled           bool
+	RedisTLSServerName        string
 	CacheOrgTTL               time.Duration
 	CacheProjectTTL           time.Duration
 	CacheRoleTTL              time.Duration
@@ -46,6 +64,8 @@ type Config struct {
 	EmailFrom                 string
 	AppBaseURL                string
 	InternalAdminToken        string
+	CORSAllowedOrigins        []string
+	CORSAllowCredentials      bool
 	RateLimitAuthPerMin       int
 	RateLimitUserPerMin       int
 	RateLimitInvitePerHour    int
@@ -53,47 +73,76 @@ type Config struct {
 	RateLimitTrustedProxies   []*net.IPNet
 }
 
+// IsProduction reports whether AppEnv is set to production.
+func (c Config) IsProduction() bool {
+	return strings.EqualFold(strings.TrimSpace(c.AppEnv), "production")
+}
+
+// Load validates full application configuration (API + worker settings).
 func Load() (Config, error) {
-	if err := godotenv.Load(); err != nil {
-		log.Println("No .env file found")
+	return loadForRole(RoleAll)
+}
+
+// LoadForAPI validates configuration required by cmd/api (requires strong JWT_SECRET in production; does not require RESEND_API_KEY).
+func LoadForAPI() (Config, error) {
+	return loadForRole(RoleAPI)
+}
+
+// LoadForWorker validates configuration required by cmd/worker (requires RESEND_API_KEY in production; does not require JWT_SECRET).
+func LoadForWorker() (Config, error) {
+	return loadForRole(RoleWorker)
+}
+
+func loadForRole(role Role) (Config, error) {
+	rawAppEnv := strings.ToLower(strings.TrimSpace(os.Getenv("APP_ENV")))
+	if rawAppEnv == "" {
+		rawAppEnv = defaultAppEnv
 	}
 
-	port := strings.TrimSpace(os.Getenv("PORT"))
-	appEnv := strings.TrimSpace(os.Getenv("APP_ENV"))
-	databaseURL := strings.TrimSpace(os.Getenv("DATABASE_URL"))
-	jwtSecret := os.Getenv("JWT_SECRET")
+	// Only load .env outside production so production relies exclusively on process environment
+	// variables and never logs missing .env warnings.
+	if rawAppEnv != "production" {
+		if err := godotenv.Load(); err != nil && !errors.Is(err, os.ErrNotExist) {
+			log.Printf("warning: failed to load .env file: %v", err)
+		}
+		if reloadedEnv := strings.ToLower(strings.TrimSpace(os.Getenv("APP_ENV"))); reloadedEnv != "" {
+			rawAppEnv = reloadedEnv
+		}
+	}
 
+	appEnv := rawAppEnv
+	isProd := appEnv == "production"
+
+	port := strings.TrimSpace(os.Getenv("PORT"))
 	if port == "" {
 		port = defaultPort
 	}
 
-	if appEnv == "" {
-		appEnv = defaultAppEnv
-	}
+	databaseURL := strings.TrimSpace(os.Getenv("DATABASE_URL"))
 	if databaseURL == "" {
 		return Config{}, errors.New("DATABASE_URL is required")
 	}
 
-	if jwtSecret == "" {
-		if appEnv == "production" {
-			return Config{}, errors.New("JWT_SECRET is required in production")
+	jwtSecret := strings.TrimSpace(os.Getenv("JWT_SECRET"))
+	if role != RoleWorker {
+		if isProd {
+			if jwtSecret == "" {
+				return Config{}, errors.New("JWT_SECRET is required in production")
+			}
+			if jwtSecret == defaultJWTSecretFallback {
+				return Config{}, errors.New("JWT_SECRET must not use the development fallback value in production")
+			}
+			if len(jwtSecret) < minProdJWTSecretLength {
+				return Config{}, fmt.Errorf("JWT_SECRET must be at least %d characters in production", minProdJWTSecretLength)
+			}
+		} else if jwtSecret == "" {
+			jwtSecret = defaultJWTSecretFallback
 		}
-		jwtSecret = "dev-jwt-secret-change-in-production"
 	}
 
-	redisAddr := strings.TrimSpace(os.Getenv("REDIS_ADDR"))
-	if redisAddr == "" {
-		redisAddr = defaultRedisAddr
-	}
-	redisPassword := os.Getenv("REDIS_PASSWORD")
-
-	redisDB := defaultRedisDB
-	if rawDB := strings.TrimSpace(os.Getenv("REDIS_DB")); rawDB != "" {
-		parsedDB, err := strconv.Atoi(rawDB)
-		if err != nil || parsedDB < 0 {
-			return Config{}, fmt.Errorf("invalid REDIS_DB %q: must be a non-negative integer", rawDB)
-		}
-		redisDB = parsedDB
+	redisCfg, err := loadRedisConfig()
+	if err != nil {
+		return Config{}, err
 	}
 
 	cacheOrgTTL, err := parsePositiveDurationEnv("CACHE_ORG_TTL", defaultCacheOrgTTL)
@@ -119,15 +168,36 @@ func Load() (Config, error) {
 	}
 
 	resendAPIKey := strings.TrimSpace(os.Getenv("RESEND_API_KEY"))
+	if isProd && role != RoleAPI && resendAPIKey == "" {
+		return Config{}, errors.New("RESEND_API_KEY is required in production for email delivery")
+	}
+
 	emailFrom := strings.TrimSpace(os.Getenv("EMAIL_FROM"))
 	if emailFrom == "" {
 		emailFrom = defaultEmailFrom
 	}
+
 	appBaseURL := strings.TrimRight(strings.TrimSpace(os.Getenv("APP_BASE_URL")), "/")
 	if appBaseURL == "" {
+		if isProd {
+			return Config{}, errors.New("APP_BASE_URL is required in production and must use https")
+		}
 		appBaseURL = defaultAppBaseURL
 	}
+	if err := validateAppBaseURL(appBaseURL, isProd); err != nil {
+		return Config{}, err
+	}
+
 	internalAdminToken := strings.TrimSpace(os.Getenv("INTERNAL_ADMIN_TOKEN"))
+
+	corsAllowCredentials, err := parseBoolEnv("CORS_ALLOW_CREDENTIALS", false)
+	if err != nil {
+		return Config{}, err
+	}
+	corsAllowedOrigins, err := parseCORSOriginsEnv(os.Getenv("CORS_ALLOWED_ORIGINS"), corsAllowCredentials)
+	if err != nil {
+		return Config{}, err
+	}
 
 	rateLimitAuthPerMin, err := parsePositiveIntEnv("RATE_LIMIT_AUTH_PER_MIN", defaultRateLimitAuthPerMin)
 	if err != nil {
@@ -155,9 +225,13 @@ func Load() (Config, error) {
 		AppEnv:                    appEnv,
 		DatabaseURL:               databaseURL,
 		JWTSecret:                 jwtSecret,
-		RedisAddr:                 redisAddr,
-		RedisPassword:             redisPassword,
-		RedisDB:                   redisDB,
+		RedisURL:                  redisCfg.url,
+		RedisAddr:                 redisCfg.addr,
+		RedisUsername:             redisCfg.username,
+		RedisPassword:             redisCfg.password,
+		RedisDB:                   redisCfg.db,
+		RedisTLSEnabled:           redisCfg.tlsEnabled,
+		RedisTLSServerName:        redisCfg.tlsServerName,
 		CacheOrgTTL:               cacheOrgTTL,
 		CacheProjectTTL:           cacheProjectTTL,
 		CacheRoleTTL:              cacheRoleTTL,
@@ -166,12 +240,185 @@ func Load() (Config, error) {
 		EmailFrom:                 emailFrom,
 		AppBaseURL:                appBaseURL,
 		InternalAdminToken:        internalAdminToken,
+		CORSAllowedOrigins:        corsAllowedOrigins,
+		CORSAllowCredentials:      corsAllowCredentials,
 		RateLimitAuthPerMin:       rateLimitAuthPerMin,
 		RateLimitUserPerMin:       rateLimitUserPerMin,
 		RateLimitInvitePerHour:    rateLimitInvitePerHour,
 		RateLimitPassResetPerHour: rateLimitPassResetPerHour,
 		RateLimitTrustedProxies:   trustedProxies,
 	}, nil
+}
+
+type parsedRedisConfig struct {
+	url           string
+	addr          string
+	username      string
+	password      string
+	db            int
+	tlsEnabled    bool
+	tlsServerName string
+}
+
+func loadRedisConfig() (parsedRedisConfig, error) {
+	redisTLSFlag, err := parseBoolEnv("REDIS_TLS_ENABLED", false)
+	if err != nil {
+		return parsedRedisConfig{}, err
+	}
+	tlsServerName := strings.TrimSpace(os.Getenv("REDIS_TLS_SERVER_NAME"))
+
+	redisURL := strings.TrimSpace(os.Getenv("REDIS_URL"))
+	if redisURL != "" {
+		opts, err := redis.ParseURL(redisURL)
+		if err != nil {
+			return parsedRedisConfig{}, fmt.Errorf("invalid REDIS_URL: %w", err)
+		}
+		return parsedRedisConfig{
+			url:           redisURL,
+			addr:          opts.Addr,
+			username:      opts.Username,
+			password:      opts.Password,
+			db:            opts.DB,
+			tlsEnabled:    opts.TLSConfig != nil || redisTLSFlag,
+			tlsServerName: tlsServerName,
+		}, nil
+	}
+
+	redisAddr := strings.TrimSpace(os.Getenv("REDIS_ADDR"))
+	if redisAddr == "" {
+		redisAddr = defaultRedisAddr
+	}
+	redisUsername := strings.TrimSpace(os.Getenv("REDIS_USERNAME"))
+	redisPassword := os.Getenv("REDIS_PASSWORD")
+
+	redisDB := defaultRedisDB
+	if rawDB := strings.TrimSpace(os.Getenv("REDIS_DB")); rawDB != "" {
+		parsedDB, err := strconv.Atoi(rawDB)
+		if err != nil || parsedDB < 0 {
+			return parsedRedisConfig{}, fmt.Errorf("invalid REDIS_DB %q: must be a non-negative integer", rawDB)
+		}
+		redisDB = parsedDB
+	}
+
+	return parsedRedisConfig{
+		addr:          redisAddr,
+		username:      redisUsername,
+		password:      redisPassword,
+		db:            redisDB,
+		tlsEnabled:    redisTLSFlag,
+		tlsServerName: tlsServerName,
+	}, nil
+}
+
+// func validateAppBaseURL(raw string, isProd bool) error {
+// 	u, err := url.Parse(raw)
+// 	if err != nil || u.Scheme == "" || u.Host == "" {
+// 		return fmt.Errorf("invalid APP_BASE_URL %q: must be a valid absolute URL", raw)
+// 	}
+// 	scheme := strings.ToLower(u.Scheme)
+// 	if scheme != "http" && scheme != "https" {
+// 		return fmt.Errorf("invalid APP_BASE_URL %q: scheme must be http or https", raw)
+// 	}
+// 	if isProd {
+// 		if scheme != "https" {
+// 			return fmt.Errorf("invalid APP_BASE_URL %q: must use https in production", raw)
+// 		}
+// 		host := strings.ToLower(u.Hostname())
+// 		if host == "" || host == "localhost" || host == "127.0.0.1" || host == "::1" || strings.HasSuffix(host, ".local") {
+// 			return fmt.Errorf("invalid APP_BASE_URL %q: loopback or local hostnames are not allowed in production", raw)
+// 		}
+// 	}
+// 	return nil
+// }
+
+func validateAppBaseURL(raw string, isProd bool) error {
+	raw = strings.TrimSpace(raw)
+
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme == "" || u.Host == "" {
+		return fmt.Errorf("invalid APP_BASE_URL %q: must be a valid absolute URL", raw)
+	}
+
+	scheme := strings.ToLower(u.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return fmt.Errorf("invalid APP_BASE_URL %q: scheme must be http or https", raw)
+	}
+
+	if u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+		return fmt.Errorf("invalid APP_BASE_URL %q: credentials, query parameters, and fragments are not allowed", raw)
+	}
+
+	if isProd {
+		if scheme != "https" {
+			return fmt.Errorf("invalid APP_BASE_URL %q: must use https in production", raw)
+		}
+
+		host := strings.ToLower(u.Hostname())
+		ip := net.ParseIP(host)
+
+		isLoopback := ip != nil && ip.IsLoopback()
+		isLocalHostname := host == "localhost" ||
+			strings.HasSuffix(host, ".localhost") ||
+			strings.HasSuffix(host, ".local")
+
+		if host == "" || isLoopback || isLocalHostname {
+			return fmt.Errorf("invalid APP_BASE_URL %q: loopback or local hostnames are not allowed in production", raw)
+		}
+	}
+
+	return nil
+}
+
+func parseCORSOriginsEnv(raw string, allowCredentials bool) ([]string, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil, nil
+	}
+
+	parts := strings.Split(raw, ",")
+	origins := make([]string, 0, len(parts))
+	seen := make(map[string]bool, len(parts))
+
+	for _, part := range parts {
+		origin := strings.TrimRight(strings.TrimSpace(part), "/")
+		if origin == "" {
+			continue
+		}
+		if origin == "*" {
+			if allowCredentials {
+				return nil, errors.New("CORS_ALLOWED_ORIGINS cannot include wildcard '*' when CORS_ALLOW_CREDENTIALS is enabled")
+			}
+			if !seen[origin] {
+				seen[origin] = true
+				origins = append(origins, origin)
+			}
+			continue
+		}
+
+		u, err := url.Parse(origin)
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.Path != "" || u.RawQuery != "" || u.Fragment != "" {
+			return nil, fmt.Errorf("invalid CORS_ALLOWED_ORIGINS entry %q: must be an origin (scheme://host[:port])", origin)
+		}
+		normalized := strings.ToLower(u.Scheme) + "://" + strings.ToLower(u.Host)
+		if !seen[normalized] {
+			seen[normalized] = true
+			origins = append(origins, normalized)
+		}
+	}
+
+	return origins, nil
+}
+
+func parseBoolEnv(key string, fallback bool) (bool, error) {
+	raw := strings.TrimSpace(os.Getenv(key))
+	if raw == "" {
+		return fallback, nil
+	}
+	v, err := strconv.ParseBool(raw)
+	if err != nil {
+		return false, fmt.Errorf("invalid %s %q: must be a boolean", key, raw)
+	}
+	return v, nil
 }
 
 func parsePositiveIntEnv(key string, fallback int) (int, error) {

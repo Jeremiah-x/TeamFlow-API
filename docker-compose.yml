@@ -5,7 +5,7 @@ services:
     restart: unless-stopped
     environment:
       POSTGRES_USER: teamflow
-      POSTGRESS_PASSWORD: teamflow_dev_password
+      POSTGRES_PASSWORD: teamflow_dev_password
       POSTGRES_DB: teamflow
     ports:
       - "5433:5432"
