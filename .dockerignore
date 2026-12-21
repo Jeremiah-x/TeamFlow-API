@@ -1,0 +1,35 @@
+# Version control
+.git
+.gitignore
+
+# Environment and secret files
+.env
+.env.*
+
+# Local build outputs, binaries, and logs
+bin/
+dist/
+coverage/
+tmp/
+*.log
+*.out
+*.test
+
+# OS and IDE files
+.DS_Store
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# Documentation, specs, and non-runtime directories
+*.md
+api/
+deployments/
+migrations/
+queries/
+tests/
+Dockerfile
+docker-compose*.yml
+Makefile
+goroutine_experiment.go
