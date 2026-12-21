@@ -43,6 +43,7 @@ func (s *EmailService) ProcessEmailSend(ctx context.Context, payload jobs.SendEm
 		From:           s.emailFrom,
 		To:             payload.To,
 		Subject:        payload.Subject,
+		HTML:           payload.HTML,
 		Text:           payload.Body,
 		IdempotencyKey: idemKey,
 	}); err != nil {

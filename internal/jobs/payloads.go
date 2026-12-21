@@ -17,6 +17,7 @@ type SendEmailPayload struct {
 	To            string `json:"to"`
 	Subject       string `json:"subject"`
 	Body          string `json:"body,omitempty"`
+	HTML          string `json:"html,omitempty"`
 }
 
 // Validate checks that required fields are present.

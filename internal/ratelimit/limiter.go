@@ -34,3 +34,8 @@ func UserKey(userID string) string {
 func InvitationKey(userID string) string {
 	return fmt.Sprintf("rate_limit:invitation:%s", userID)
 }
+
+// PasswordResetKey returns the per-IP rate-limit key for password reset requests.
+func PasswordResetKey(ip string) string {
+	return fmt.Sprintf("rate_limit:password_reset:%s", ip)
+}

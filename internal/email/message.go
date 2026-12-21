@@ -13,8 +13,9 @@ import (
 var templateFS embed.FS
 
 var (
-	invitationTmpl = template.Must(template.ParseFS(templateFS, "templates/invitation.html"))
-	reminderTmpl   = template.Must(template.ParseFS(templateFS, "templates/reminder.html"))
+	invitationTmpl    = template.Must(template.ParseFS(templateFS, "templates/invitation.html"))
+	reminderTmpl      = template.Must(template.ParseFS(templateFS, "templates/reminder.html"))
+	passwordResetTmpl = template.Must(template.ParseFS(templateFS, "templates/password_reset.html"))
 )
 
 // Message represents an outbound email delivered through an email.Provider.
@@ -60,6 +61,42 @@ func RenderInvitationEmail(orgName, role, acceptURL string, expiresAt time.Time)
 		orgName,
 		role,
 		acceptURL,
+		expiresFormatted,
+	)
+
+	return buf.String(), textBody, nil
+}
+
+// PasswordResetTemplateData holds values rendered into a password-reset email.
+type PasswordResetTemplateData struct {
+	FullName  string
+	ResetURL  string
+	ExpiresAt string
+}
+
+// RenderPasswordResetEmail builds HTML and plain-text bodies for password reset requests.
+func RenderPasswordResetEmail(fullName, resetURL string, expiresAt time.Time) (htmlBody string, textBody string, err error) {
+	fullName = strings.TrimSpace(fullName)
+	if fullName == "" {
+		fullName = "there"
+	}
+
+	expiresFormatted := expiresAt.UTC().Format("2006-01-02 15:04 UTC")
+	data := PasswordResetTemplateData{
+		FullName:  fullName,
+		ResetURL:  resetURL,
+		ExpiresAt: expiresFormatted,
+	}
+
+	var buf bytes.Buffer
+	if err := passwordResetTmpl.Execute(&buf, data); err != nil {
+		return "", "", fmt.Errorf("render password reset template: %w", err)
+	}
+
+	textBody = fmt.Sprintf(
+		"Hi %s,\n\nReset your TeamFlow password using this link:\n%s\n\nThis link expires on %s. If you did not request a reset, ignore this email.",
+		fullName,
+		resetURL,
 		expiresFormatted,
 	)
 

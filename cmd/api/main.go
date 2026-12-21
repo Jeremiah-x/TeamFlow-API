@@ -93,7 +93,10 @@ func run() error {
 	// User dependencies
 	userRepository := repository.NewUserRepository(pool)
 	refreshTokenRepository := repository.NewRefreshTokenRepository(pool)
-	userService := service.NewUserService(userRepository).WithAuth(refreshTokenRepository, txManager, cfg.JWTSecret)
+	passwordResetRepository := repository.NewPasswordResetRepository(pool)
+	userService := service.NewUserService(userRepository).
+		WithAuth(refreshTokenRepository, txManager, cfg.JWTSecret).
+		WithPasswordReset(passwordResetRepository, outboxRepository, cfg.AppBaseURL)
 	authHandler := handler.NewAuthHandler(userService)
 
 	//Organization dependencies
@@ -156,10 +159,11 @@ func run() error {
 		server.WithNotificationHandler(notificationHandler),
 		server.WithJobsHandler(jobsHandler, cfg.InternalAdminToken),
 		server.WithRateLimiter(rateLimiter, server.RateLimitConfig{
-			AuthPerMin:     cfg.RateLimitAuthPerMin,
-			UserPerMin:     cfg.RateLimitUserPerMin,
-			InvitePerHour:  cfg.RateLimitInvitePerHour,
-			TrustedProxies: cfg.RateLimitTrustedProxies,
+			AuthPerMin:       cfg.RateLimitAuthPerMin,
+			UserPerMin:       cfg.RateLimitUserPerMin,
+			InvitePerHour:    cfg.RateLimitInvitePerHour,
+			PassResetPerHour: cfg.RateLimitPassResetPerHour,
+			TrustedProxies:   cfg.RateLimitTrustedProxies,
 		}),
 	)
 	addr := ":" + cfg.Port

@@ -24,8 +24,10 @@ type FakeUserService struct {
 	LoginCalls  int
 	RefreshCall int
 	LogoutCalls int
-	UpdateCalls int
-	PassCalls   int
+	UpdateCalls     int
+	PassCalls       int
+	ForgotPassCalls int
+	ResetPassCalls  int
 }
 
 func (s *FakeUserService) RegisterUser(ctx context.Context,
@@ -85,6 +87,16 @@ func (s *FakeUserService) UpdateProfile(ctx context.Context, userID, fullName st
 
 func (s *FakeUserService) ChangePassword(ctx context.Context, userID, currentPassword, newPassword string) error {
 	s.PassCalls++
+	return s.Err
+}
+
+func (s *FakeUserService) RequestPasswordReset(ctx context.Context, email string) error {
+	s.ForgotPassCalls++
+	return s.Err
+}
+
+func (s *FakeUserService) ResetPassword(ctx context.Context, rawToken, newPassword string) error {
+	s.ResetPassCalls++
 	return s.Err
 }
 
@@ -386,6 +398,55 @@ func TestAuthHandler_LoginRefreshLogoutAndProfile(t *testing.T) {
 		h.ChangePassword(rec, req)
 		if rec.Code != http.StatusNoContent || svc.PassCalls != 1 {
 			t.Fatalf("expected 204 on password change, got %d", rec.Code)
+		}
+	})
+}
+
+func TestForgotAndResetPassword(t *testing.T) {
+	t.Run("ForgotPassword returns 202 and maps ErrInvalidInput to 400", func(t *testing.T) {
+		svc := &FakeUserService{}
+		h := NewAuthHandler(svc)
+
+		req := httptest.NewRequest(http.MethodPost, "/auth/forgot-password", strings.NewReader(`{"email":"user@example.com"}`))
+		rec := httptest.NewRecorder()
+		h.ForgotPassword(rec, req)
+		if rec.Code != http.StatusAccepted || svc.ForgotPassCalls != 1 {
+			t.Fatalf("expected 202 on ForgotPassword, got %d (%s)", rec.Code, rec.Body.String())
+		}
+
+		svc.Err = service.ErrInvalidInput
+		badReq := httptest.NewRequest(http.MethodPost, "/auth/forgot-password", strings.NewReader(`{"email":"bad"}`))
+		badRec := httptest.NewRecorder()
+		h.ForgotPassword(badRec, badReq)
+		if badRec.Code != http.StatusBadRequest {
+			t.Fatalf("expected 400 on invalid email, got %d", badRec.Code)
+		}
+	})
+
+	t.Run("ResetPassword returns 200 and maps token errors to 400", func(t *testing.T) {
+		svc := &FakeUserService{}
+		h := NewAuthHandler(svc)
+
+		req := httptest.NewRequest(http.MethodPost, "/auth/reset-password", strings.NewReader(`{"token":"raw-tok","new_password":"newStrongPassword123"}`))
+		rec := httptest.NewRecorder()
+		h.ResetPassword(rec, req)
+		if rec.Code != http.StatusOK || svc.ResetPassCalls != 1 {
+			t.Fatalf("expected 200 on ResetPassword, got %d (%s)", rec.Code, rec.Body.String())
+		}
+
+		for _, errCase := range []error{
+			service.ErrInvalidPasswordResetToken,
+			service.ErrPasswordResetTokenExpired,
+			service.ErrPasswordResetTokenUsed,
+			service.ErrInvalidInput,
+		} {
+			svc.Err = errCase
+			badReq := httptest.NewRequest(http.MethodPost, "/auth/reset-password", strings.NewReader(`{"token":"tok","new_password":"newStrongPassword123"}`))
+			badRec := httptest.NewRecorder()
+			h.ResetPassword(badRec, badReq)
+			if badRec.Code != http.StatusBadRequest {
+				t.Fatalf("expected 400 for %v, got %d", errCase, badRec.Code)
+			}
 		}
 	})
 }

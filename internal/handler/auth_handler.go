@@ -61,6 +61,15 @@ type ChangePasswordRequest struct {
 	NewPassword     string `json:"new_password"`
 }
 
+type ForgotPasswordRequest struct {
+	Email string `json:"email"`
+}
+
+type ResetPasswordRequest struct {
+	Token       string `json:"token"`
+	NewPassword string `json:"new_password"`
+}
+
 type UserService interface {
 	RegisterUser(ctx context.Context, email, password, fullName string) (*repository.User, error)
 	LoginWithTokens(ctx context.Context, email, password string) (*service.AuthTokens, error)
@@ -69,6 +78,8 @@ type UserService interface {
 	GetProfile(ctx context.Context, userID string) (*repository.User, error)
 	UpdateProfile(ctx context.Context, userID, fullName string) (*repository.User, error)
 	ChangePassword(ctx context.Context, userID, currentPassword, newPassword string) error
+	RequestPasswordReset(ctx context.Context, email string) error
+	ResetPassword(ctx context.Context, rawToken, newPassword string) error
 }
 
 type AuthHandler struct {
@@ -308,6 +319,55 @@ func (h *AuthHandler) ChangePassword(w http.ResponseWriter, r *http.Request) {
 	}
 
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// ForgotPassword initiates an outbox-backed password reset email while avoiding email enumeration.
+func (h *AuthHandler) ForgotPassword(w http.ResponseWriter, r *http.Request) {
+	var req ForgotPasswordRequest
+	if !decodeSingleJSONBody(w, r, &req) {
+		return
+	}
+
+	if err := h.userService.RequestPasswordReset(r.Context(), req.Email); err != nil {
+		switch {
+		case errors.Is(err, service.ErrInvalidInput):
+			writeAuthError(w, http.StatusBadRequest, "valid email is required")
+		default:
+			slog.Error("failed to request password reset", "error", err)
+			writeAuthError(w, http.StatusInternalServerError, "an unexpected error occurred")
+		}
+		return
+	}
+
+	writeAuthJSON(w, http.StatusAccepted, map[string]string{
+		"message": "if an account exists for that email, password reset instructions have been sent",
+	})
+}
+
+// ResetPassword validates a reset token, updates the password, and revokes active refresh tokens.
+func (h *AuthHandler) ResetPassword(w http.ResponseWriter, r *http.Request) {
+	var req ResetPasswordRequest
+	if !decodeSingleJSONBody(w, r, &req) {
+		return
+	}
+
+	if err := h.userService.ResetPassword(r.Context(), req.Token, req.NewPassword); err != nil {
+		switch {
+		case errors.Is(err, service.ErrInvalidPasswordResetToken),
+			errors.Is(err, service.ErrPasswordResetTokenExpired),
+			errors.Is(err, service.ErrPasswordResetTokenUsed),
+			errors.Is(err, service.ErrInvalidInput):
+			writeAuthError(w, http.StatusBadRequest, err.Error())
+		default:
+			slog.Error("failed to reset password", "error", err)
+			writeAuthError(w, http.StatusInternalServerError, "an unexpected error occurred")
+		}
+		return
+	}
+
+	writeAuthJSON(w, http.StatusOK, map[string]string{
+		"message": "password has been reset successfully",
+	})
 }
 
 func toProfileResponse(u *repository.User) ProfileResponse {

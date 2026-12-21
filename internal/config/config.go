@@ -21,31 +21,33 @@ const (
 	defaultWorkerConcurrency = 10
 	defaultEmailFrom            = "onboarding@resend.dev"
 	defaultAppBaseURL           = "http://localhost:3000"
-	defaultRateLimitAuthPerMin  = 5
-	defaultRateLimitUserPerMin  = 120
-	defaultRateLimitInvitePerHr = 10
+	defaultRateLimitAuthPerMin       = 5
+	defaultRateLimitUserPerMin       = 120
+	defaultRateLimitInvitePerHr      = 10
+	defaultRateLimitPassResetPerHr   = 5
 )
 
 type Config struct {
-	AppEnv                  string
-	Port                    string
-	DatabaseURL             string
-	JWTSecret               string
-	RedisAddr               string
-	RedisPassword           string
-	RedisDB                 int
-	CacheOrgTTL             time.Duration
-	CacheProjectTTL         time.Duration
-	CacheRoleTTL            time.Duration
-	WorkerConcurrency       int
-	ResendAPIKey            string
-	EmailFrom               string
-	AppBaseURL              string
-	InternalAdminToken      string
-	RateLimitAuthPerMin     int
-	RateLimitUserPerMin     int
-	RateLimitInvitePerHour  int
-	RateLimitTrustedProxies []*net.IPNet
+	AppEnv                      string
+	Port                        string
+	DatabaseURL                 string
+	JWTSecret                   string
+	RedisAddr                   string
+	RedisPassword               string
+	RedisDB                     int
+	CacheOrgTTL                 time.Duration
+	CacheProjectTTL             time.Duration
+	CacheRoleTTL                time.Duration
+	WorkerConcurrency           int
+	ResendAPIKey                string
+	EmailFrom                   string
+	AppBaseURL                  string
+	InternalAdminToken          string
+	RateLimitAuthPerMin         int
+	RateLimitUserPerMin         int
+	RateLimitInvitePerHour      int
+	RateLimitPassResetPerHour   int
+	RateLimitTrustedProxies     []*net.IPNet
 }
 
 func Load() (Config, error) {
@@ -132,31 +134,36 @@ func Load() (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
+	rateLimitPassResetPerHour, err := parsePositiveIntEnv("RATE_LIMIT_PASSWORD_RESET_PER_HOUR", defaultRateLimitPassResetPerHr)
+	if err != nil {
+		return Config{}, err
+	}
 	trustedProxies, err := parseTrustedProxiesEnv(os.Getenv("RATE_LIMIT_TRUSTED_PROXIES"))
 	if err != nil {
 		return Config{}, err
 	}
 
 	return Config{
-		Port:                    port,
-		AppEnv:                  appEnv,
-		DatabaseURL:             databaseURL,
-		JWTSecret:               jwtSecret,
-		RedisAddr:               redisAddr,
-		RedisPassword:           redisPassword,
-		RedisDB:                 redisDB,
-		CacheOrgTTL:             cacheOrgTTL,
-		CacheProjectTTL:         cacheProjectTTL,
-		CacheRoleTTL:            cacheRoleTTL,
-		WorkerConcurrency:       workerConcurrency,
-		ResendAPIKey:            resendAPIKey,
-		EmailFrom:               emailFrom,
-		AppBaseURL:              appBaseURL,
-		InternalAdminToken:      internalAdminToken,
-		RateLimitAuthPerMin:     rateLimitAuthPerMin,
-		RateLimitUserPerMin:     rateLimitUserPerMin,
-		RateLimitInvitePerHour:  rateLimitInvitePerHour,
-		RateLimitTrustedProxies: trustedProxies,
+		Port:                      port,
+		AppEnv:                    appEnv,
+		DatabaseURL:               databaseURL,
+		JWTSecret:                 jwtSecret,
+		RedisAddr:                 redisAddr,
+		RedisPassword:             redisPassword,
+		RedisDB:                   redisDB,
+		CacheOrgTTL:               cacheOrgTTL,
+		CacheProjectTTL:           cacheProjectTTL,
+		CacheRoleTTL:              cacheRoleTTL,
+		WorkerConcurrency:         workerConcurrency,
+		ResendAPIKey:              resendAPIKey,
+		EmailFrom:                 emailFrom,
+		AppBaseURL:                appBaseURL,
+		InternalAdminToken:        internalAdminToken,
+		RateLimitAuthPerMin:       rateLimitAuthPerMin,
+		RateLimitUserPerMin:       rateLimitUserPerMin,
+		RateLimitInvitePerHour:    rateLimitInvitePerHour,
+		RateLimitPassResetPerHour: rateLimitPassResetPerHour,
+		RateLimitTrustedProxies:   trustedProxies,
 	}, nil
 }
 

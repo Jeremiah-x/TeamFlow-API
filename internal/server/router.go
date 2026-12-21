@@ -20,10 +20,11 @@ type Pinger interface {
 
 // RateLimitConfig configures distributed rate limiting policies applied by the HTTP router.
 type RateLimitConfig struct {
-	AuthPerMin     int
-	UserPerMin     int
-	InvitePerHour  int
-	TrustedProxies []*net.IPNet
+	AuthPerMin       int
+	UserPerMin       int
+	InvitePerHour    int
+	PassResetPerHour int
+	TrustedProxies   []*net.IPNet
 }
 
 type Server struct {
@@ -112,6 +113,19 @@ func NewRouter(
 		r.Post("/auth/login", authHandler.Login)
 		r.Post("/auth/refresh", authHandler.Refresh)
 		r.Post("/auth/logout", authHandler.Logout)
+		r.Post("/auth/reset-password", authHandler.ResetPassword)
+	})
+
+	r.Group(func(r chi.Router) {
+		if s.RateLimiter != nil && s.RateLimitConfig.PassResetPerHour > 0 {
+			r.Use(customMiddleware.PasswordResetIPRateLimit(
+				s.RateLimiter,
+				s.RateLimitConfig.PassResetPerHour,
+				time.Hour,
+				s.RateLimitConfig.TrustedProxies,
+			))
+		}
+		r.Post("/auth/forgot-password", authHandler.ForgotPassword)
 	})
 	r.Get("/invitations/{token}", invitationHandler.GetInvitationByToken)
 

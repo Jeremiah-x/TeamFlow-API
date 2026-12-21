@@ -1621,6 +1621,14 @@ func (f *FakeRouterUserService) ChangePassword(ctx context.Context, userID, curr
 	return nil
 }
 
+func (f *FakeRouterUserService) RequestPasswordReset(ctx context.Context, email string) error {
+	return nil
+}
+
+func (f *FakeRouterUserService) ResetPassword(ctx context.Context, rawToken, newPassword string) error {
+	return nil
+}
+
 func TestAuthAndProfileMiddlewareChain(t *testing.T) {
 	fakeUserSvc := &FakeRouterUserService{
 		User: &repository.User{

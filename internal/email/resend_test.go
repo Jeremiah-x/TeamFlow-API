@@ -30,6 +30,23 @@ func TestRenderInvitationEmail(t *testing.T) {
 	}
 }
 
+func TestRenderPasswordResetEmail(t *testing.T) {
+	expiresAt := time.Date(2026, 12, 28, 12, 30, 0, 0, time.UTC)
+	htmlBody, textBody, err := email.RenderPasswordResetEmail("Alice <Admin>", "http://localhost:3000/reset-password?token=tok123", expiresAt)
+	if err != nil {
+		t.Fatalf("RenderPasswordResetEmail failed: %v", err)
+	}
+	if !strings.Contains(htmlBody, "Alice &lt;Admin&gt;") {
+		t.Fatalf("expected HTML-escaped name, got %s", htmlBody)
+	}
+	if !strings.Contains(htmlBody, "http://localhost:3000/reset-password?token=tok123") {
+		t.Fatalf("expected reset URL in HTML body")
+	}
+	if !strings.Contains(textBody, "2026-12-28 12:30 UTC") {
+		t.Fatalf("expected expiry timestamp in text body: %s", textBody)
+	}
+}
+
 func TestResendProvider_Send(t *testing.T) {
 	t.Run("successful delivery sends auth, idempotency key, and parses message ID", func(t *testing.T) {
 		var gotAuth, gotIdemKey string

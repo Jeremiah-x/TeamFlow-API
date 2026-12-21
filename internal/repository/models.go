@@ -97,6 +97,15 @@ type RefreshToken struct {
 	CreatedAt  pgtype.Timestamptz
 }
 
+type PasswordResetToken struct {
+	ID        pgtype.UUID
+	UserID    pgtype.UUID
+	TokenHash string
+	ExpiresAt pgtype.Timestamptz
+	UsedAt    pgtype.Timestamptz
+	CreatedAt pgtype.Timestamptz
+}
+
 type ProjectMetrics struct {
 	Total  int
 	Active int

@@ -54,9 +54,10 @@ func TestRouter_DistributedRateLimitingIntegration(t *testing.T) {
 		orgAuth,
 		testJWTSecret,
 		server.WithRateLimiter(limiter, server.RateLimitConfig{
-			AuthPerMin:    2,
-			UserPerMin:    3,
-			InvitePerHour: 1,
+			AuthPerMin:       2,
+			UserPerMin:       3,
+			InvitePerHour:    1,
+			PassResetPerHour: 1,
 		}),
 	)
 
@@ -78,7 +79,24 @@ func TestRouter_DistributedRateLimitingIntegration(t *testing.T) {
 		t.Fatalf("expected 429 with Retry-After on 3rd auth request, got %d headers=%v", authBlockedRec.Code, authBlockedRec.Header())
 	}
 
-	// 2. Invitation creation enforces hourly per-user limit even across different organization IDs.
+	// 2. Forgot-password enforces its dedicated hourly per-IP limit independently of /auth/login.
+	fpReq1 := httptest.NewRequest(http.MethodPost, "/auth/forgot-password", strings.NewReader(`{"email":"user@example.com"}`))
+	fpReq1.RemoteAddr = "203.0.113.77:2000"
+	fpRec1 := httptest.NewRecorder()
+	r.ServeHTTP(fpRec1, fpReq1)
+	if fpRec1.Code != http.StatusAccepted {
+		t.Fatalf("expected first forgot-password 202, got %d", fpRec1.Code)
+	}
+
+	fpReq2 := httptest.NewRequest(http.MethodPost, "/auth/forgot-password", strings.NewReader(`{"email":"user@example.com"}`))
+	fpReq2.RemoteAddr = "203.0.113.77:2001"
+	fpRec2 := httptest.NewRecorder()
+	r.ServeHTTP(fpRec2, fpReq2)
+	if fpRec2.Code != http.StatusTooManyRequests {
+		t.Fatalf("expected 429 on 2nd forgot-password attempt from same IP, got %d", fpRec2.Code)
+	}
+
+	// 3. Invitation creation enforces hourly per-user limit even across different organization IDs.
 	token, err := auth.GenerateAccessToken(testUserID, testJWTSecret)
 	if err != nil {
 		t.Fatalf("GenerateAccessToken: %v", err)

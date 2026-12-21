@@ -103,6 +103,19 @@ func AuthIPRateLimit(limiter ratelimit.Limiter, limit int, window time.Duration,
 	})
 }
 
+// PasswordResetIPRateLimit limits unauthenticated password-reset requests per IP (fail-closed on Redis outage).
+func PasswordResetIPRateLimit(limiter ratelimit.Limiter, limit int, window time.Duration, trustedProxies []*net.IPNet) func(http.Handler) http.Handler {
+	return RateLimit(limiter, RateLimitPolicy{
+		Scope:       "password_reset_ip",
+		Limit:       limit,
+		Window:      window,
+		FailureMode: FailClosed,
+		KeyFunc: func(r *http.Request) string {
+			return ratelimit.PasswordResetKey(ClientIP(r, trustedProxies))
+		},
+	})
+}
+
 // UserAPIRateLimit limits authenticated API requests per user ID (fail-open with loud logging on Redis outage).
 func UserAPIRateLimit(limiter ratelimit.Limiter, limit int, window time.Duration) func(http.Handler) http.Handler {
 	return RateLimit(limiter, RateLimitPolicy{
