@@ -20,6 +20,10 @@ func TestLoad_DefaultValues(t *testing.T) {
 	t.Setenv("EMAIL_FROM", "")
 	t.Setenv("APP_BASE_URL", "")
 	t.Setenv("INTERNAL_ADMIN_TOKEN", "")
+	t.Setenv("RATE_LIMIT_AUTH_PER_MIN", "")
+	t.Setenv("RATE_LIMIT_USER_PER_MIN", "")
+	t.Setenv("RATE_LIMIT_INVITATION_PER_HOUR", "")
+	t.Setenv("RATE_LIMIT_TRUSTED_PROXIES", "")
 
 	cfg, err := Load()
 	if err != nil {
@@ -56,6 +60,9 @@ func TestLoad_DefaultValues(t *testing.T) {
 	if cfg.AppBaseURL != "http://localhost:3000" {
 		t.Fatalf("expected default AppBaseURL http://localhost:3000 got %q", cfg.AppBaseURL)
 	}
+	if cfg.RateLimitAuthPerMin != 5 || cfg.RateLimitUserPerMin != 120 || cfg.RateLimitInvitePerHour != 10 || len(cfg.RateLimitTrustedProxies) != 0 {
+		t.Fatalf("unexpected default rate limit config: %+v", cfg)
+	}
 }
 
 func TestLoad_CustomValues(t *testing.T) {
@@ -74,6 +81,10 @@ func TestLoad_CustomValues(t *testing.T) {
 	t.Setenv("EMAIL_FROM", "TeamFlow <noreply@teamflow.dev>")
 	t.Setenv("APP_BASE_URL", "https://app.teamflow.dev/")
 	t.Setenv("INTERNAL_ADMIN_TOKEN", "ops-admin-secret")
+	t.Setenv("RATE_LIMIT_AUTH_PER_MIN", "15")
+	t.Setenv("RATE_LIMIT_USER_PER_MIN", "240")
+	t.Setenv("RATE_LIMIT_INVITATION_PER_HOUR", "25")
+	t.Setenv("RATE_LIMIT_TRUSTED_PROXIES", "10.0.0.0/8, 127.0.0.1")
 
 	cfg, err := Load()
 	if err != nil {
@@ -106,6 +117,9 @@ func TestLoad_CustomValues(t *testing.T) {
 	}
 	if cfg.ResendAPIKey != "re_test_123" || cfg.EmailFrom != "TeamFlow <noreply@teamflow.dev>" || cfg.AppBaseURL != "https://app.teamflow.dev" || cfg.InternalAdminToken != "ops-admin-secret" {
 		t.Fatalf("unexpected email/admin settings: %+v", cfg)
+	}
+	if cfg.RateLimitAuthPerMin != 15 || cfg.RateLimitUserPerMin != 240 || cfg.RateLimitInvitePerHour != 25 || len(cfg.RateLimitTrustedProxies) != 2 {
+		t.Fatalf("unexpected custom rate limit config: %+v", cfg)
 	}
 }
 
@@ -158,6 +172,19 @@ func TestLoad_InvalidRedisAndCacheSettings(t *testing.T) {
 		t.Setenv("WORKER_CONCURRENCY", "0")
 		if _, err := Load(); err == nil {
 			t.Fatal("expected error for non-positive WORKER_CONCURRENCY")
+		}
+	})
+
+	t.Run("invalid rate limit and trusted proxy", func(t *testing.T) {
+		t.Setenv("WORKER_CONCURRENCY", "")
+		t.Setenv("RATE_LIMIT_AUTH_PER_MIN", "0")
+		if _, err := Load(); err == nil {
+			t.Fatal("expected error for non-positive RATE_LIMIT_AUTH_PER_MIN")
+		}
+		t.Setenv("RATE_LIMIT_AUTH_PER_MIN", "5")
+		t.Setenv("RATE_LIMIT_TRUSTED_PROXIES", "not-an-ip")
+		if _, err := Load(); err == nil {
+			t.Fatal("expected error for invalid RATE_LIMIT_TRUSTED_PROXIES")
 		}
 	})
 }

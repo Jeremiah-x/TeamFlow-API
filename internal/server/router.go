@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"log"
+	"net"
 	"net/http"
 	"time"
 
@@ -10,10 +11,19 @@ import (
 	"github.com/go-chi/chi/v5/middleware"
 	"github.com/jeremiah-x2/teamflow-api/internal/handler"
 	customMiddleware "github.com/jeremiah-x2/teamflow-api/internal/middleware"
+	"github.com/jeremiah-x2/teamflow-api/internal/ratelimit"
 )
 
 type Pinger interface {
 	Ping(ctx context.Context) error
+}
+
+// RateLimitConfig configures distributed rate limiting policies applied by the HTTP router.
+type RateLimitConfig struct {
+	AuthPerMin     int
+	UserPerMin     int
+	InvitePerHour  int
+	TrustedProxies []*net.IPNet
 }
 
 type Server struct {
@@ -22,6 +32,8 @@ type Server struct {
 	NotificationHandler *handler.NotificationHandler
 	JobsHandler         *handler.JobsHandler
 	InternalAdminToken  string
+	RateLimiter         ratelimit.Limiter
+	RateLimitConfig     RateLimitConfig
 }
 
 // RouterOption configures optional dependencies on Server without changing NewRouter's core signature.
@@ -46,6 +58,14 @@ func WithJobsHandler(h *handler.JobsHandler, internalAdminToken string) RouterOp
 	return func(s *Server) {
 		s.JobsHandler = h
 		s.InternalAdminToken = internalAdminToken
+	}
+}
+
+// WithRateLimiter enables Redis-backed distributed rate limiting across auth, user API, and invitation routes.
+func WithRateLimiter(limiter ratelimit.Limiter, cfg RateLimitConfig) RouterOption {
+	return func(s *Server) {
+		s.RateLimiter = limiter
+		s.RateLimitConfig = cfg
 	}
 }
 
@@ -79,14 +99,31 @@ func NewRouter(
 	r.Get("/hello", s.helloHandler)
 	r.Get("/slow", s.slowHandler)
 
-	r.Post("/auth/register", authHandler.Register)
-	r.Post("/auth/login", authHandler.Login)
-	r.Post("/auth/refresh", authHandler.Refresh)
-	r.Post("/auth/logout", authHandler.Logout)
+	r.Group(func(r chi.Router) {
+		if s.RateLimiter != nil && s.RateLimitConfig.AuthPerMin > 0 {
+			r.Use(customMiddleware.AuthIPRateLimit(
+				s.RateLimiter,
+				s.RateLimitConfig.AuthPerMin,
+				time.Minute,
+				s.RateLimitConfig.TrustedProxies,
+			))
+		}
+		r.Post("/auth/register", authHandler.Register)
+		r.Post("/auth/login", authHandler.Login)
+		r.Post("/auth/refresh", authHandler.Refresh)
+		r.Post("/auth/logout", authHandler.Logout)
+	})
 	r.Get("/invitations/{token}", invitationHandler.GetInvitationByToken)
 
 	r.Group(func(r chi.Router) {
 		r.Use(customMiddleware.AuthMiddleware(jwtSecret))
+		if s.RateLimiter != nil && s.RateLimitConfig.UserPerMin > 0 {
+			r.Use(customMiddleware.UserAPIRateLimit(
+				s.RateLimiter,
+				s.RateLimitConfig.UserPerMin,
+				time.Minute,
+			))
+		}
 
 		r.Get("/profile", authHandler.Profile)
 		r.Put("/profile", authHandler.UpdateProfile)
@@ -120,7 +157,17 @@ func NewRouter(
 			r.With(customMiddleware.OrganizationAuthMiddleware(orgService, "delete")).
 				Delete("/members/{user_id}", organizationHandler.RemoveMember)
 
-			r.With(customMiddleware.OrganizationAuthMiddleware(orgService, "create")).
+			inviteMiddleware := []func(http.Handler) http.Handler{
+				customMiddleware.OrganizationAuthMiddleware(orgService, "create"),
+			}
+			if s.RateLimiter != nil && s.RateLimitConfig.InvitePerHour > 0 {
+				inviteMiddleware = append(inviteMiddleware, customMiddleware.InvitationRateLimit(
+					s.RateLimiter,
+					s.RateLimitConfig.InvitePerHour,
+					time.Hour,
+				))
+			}
+			r.With(inviteMiddleware...).
 				Post("/invitations", invitationHandler.InviteMember)
 			r.With(customMiddleware.OrganizationAuthMiddleware(orgService, "read")).
 				Get("/invitations", invitationHandler.ListInvitations)

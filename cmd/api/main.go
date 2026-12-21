@@ -16,6 +16,7 @@ import (
 	"github.com/jeremiah-x2/teamflow-api/internal/database"
 	"github.com/jeremiah-x2/teamflow-api/internal/handler"
 	"github.com/jeremiah-x2/teamflow-api/internal/jobs"
+	"github.com/jeremiah-x2/teamflow-api/internal/ratelimit"
 	"github.com/jeremiah-x2/teamflow-api/internal/repository"
 	"github.com/jeremiah-x2/teamflow-api/internal/server"
 	"github.com/jeremiah-x2/teamflow-api/internal/service"
@@ -79,6 +80,11 @@ func run() error {
 		}
 	}()
 	jobsHandler := handler.NewJobsHandler(jobsInspector)
+
+	rateLimiter, err := ratelimit.NewRedisLimiter(redisClient)
+	if err != nil {
+		return fmt.Errorf("error initializing rate limiter: %w", err)
+	}
 
 	txManager := database.NewTxManager(pool)
 	activityRepository := repository.NewActivityRepository(pool)
@@ -149,6 +155,12 @@ func run() error {
 		server.WithRedisHealth(redisCache),
 		server.WithNotificationHandler(notificationHandler),
 		server.WithJobsHandler(jobsHandler, cfg.InternalAdminToken),
+		server.WithRateLimiter(rateLimiter, server.RateLimitConfig{
+			AuthPerMin:     cfg.RateLimitAuthPerMin,
+			UserPerMin:     cfg.RateLimitUserPerMin,
+			InvitePerHour:  cfg.RateLimitInvitePerHour,
+			TrustedProxies: cfg.RateLimitTrustedProxies,
+		}),
 	)
 	addr := ":" + cfg.Port
 
