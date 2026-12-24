@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1
 
-FROM golang:1.26-alpine AS builder
+FROM golang:1.26.0-alpine AS builder
 
 WORKDIR /src
 
@@ -34,6 +34,6 @@ USER 10001:10001
 EXPOSE 8080
 
 HEALTHCHECK --interval=15s --timeout=3s --start-period=10s --retries=3 \
-    CMD wget -qO- "http://127.0.0.1:${PORT:-8080}/health" >/dev/null || exit 1
+    CMD wget -qO- http://127.0.0.1:8080/health >/dev/null || exit 1
 
 CMD ["/usr/local/bin/teamflow-api"]

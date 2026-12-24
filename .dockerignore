@@ -5,6 +5,7 @@
 # Environment and secret files
 .env
 .env.*
+secrets/
 
 # Local build outputs, binaries, and logs
 bin/

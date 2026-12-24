@@ -1,0 +1,111 @@
+# Self-hosted PostgreSQL and Redis override for production Docker Compose.
+#
+# Layer onto docker-compose.prod.yml when running PostgreSQL and Redis inside Compose:
+#   docker compose -f docker-compose.prod.yml -f docker-compose.prod.self-hosted.yml up -d
+#
+# Provide the Redis password via a file secret (never CLI args or container env metadata):
+#   mkdir -p secrets && chmod 700 secrets
+#   openssl rand -base64 32 > secrets/redis_password && chmod 600 secrets/redis_password
+#   (or set REDIS_PASSWORD_FILE=/path/to/secret/file)
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    restart: always
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:?POSTGRES_USER is required}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
+      POSTGRES_DB: ${POSTGRES_DB:-teamflow}
+    volumes:
+      - postgres_prod_data:/var/lib/postgresql/data
+    networks:
+      - backend
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB:-teamflow}",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "5"
+
+  redis:
+    image: redis:7-alpine
+    restart: always
+    secrets:
+      - redis_password
+    tmpfs:
+      - /tmp:noexec,nosuid,nodev,mode=1777,size=16m
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - >
+        umask 077 &&
+        printf 'appendonly yes\nrequirepass %s\n' "$$(tr -d '\r\n' < /run/secrets/redis_password)" > /tmp/redis.conf &&
+        chown redis:redis /tmp/redis.conf &&
+        exec docker-entrypoint.sh redis-server /tmp/redis.conf
+    volumes:
+      - redis_prod_data:/data
+    networks:
+      - backend
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "REDISCLI_AUTH=\"$$(tr -d '\\r\\n' < /run/secrets/redis_password)\" redis-cli --no-auth-warning ping | grep -qx PONG",
+        ]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "5"
+
+  api:
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    secrets:
+      - redis_password
+    environment:
+      REDIS_ADDR: ${COMPOSE_REDIS_ADDR:-redis:6379}
+      REDIS_TLS_ENABLED: ${REDIS_TLS_ENABLED:-false}
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - >
+        export REDIS_PASSWORD="$$(tr -d '\r\n' < /run/secrets/redis_password)" &&
+        exec /usr/local/bin/teamflow-api
+
+  worker:
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    secrets:
+      - redis_password
+    environment:
+      REDIS_ADDR: ${COMPOSE_REDIS_ADDR:-redis:6379}
+      REDIS_TLS_ENABLED: ${REDIS_TLS_ENABLED:-false}
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - >
+        export REDIS_PASSWORD="$$(tr -d '\r\n' < /run/secrets/redis_password)" &&
+        exec /usr/local/bin/teamflow-worker
+
+secrets:
+  redis_password:
+    file: ${REDIS_PASSWORD_FILE:-./secrets/redis_password}
+
+volumes:
+  postgres_prod_data:
+  redis_prod_data:

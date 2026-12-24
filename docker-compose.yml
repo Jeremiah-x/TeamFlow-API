@@ -57,7 +57,7 @@ services:
       redis:
         condition: service_healthy
     environment:
-      PORT: ${PORT:-8080}
+      PORT: "8080"
       APP_ENV: ${APP_ENV:-development}
       DATABASE_URL: ${COMPOSE_DATABASE_URL:-postgres://${POSTGRES_USER:-teamflow}:${POSTGRES_PASSWORD:-teamflow_dev_password}@postgres:5432/${POSTGRES_DB:-teamflow}?sslmode=disable}
       JWT_SECRET: ${JWT_SECRET:-dev-jwt-secret-change-in-production}
@@ -80,7 +80,7 @@ services:
       RATE_LIMIT_PASSWORD_RESET_PER_HOUR: ${RATE_LIMIT_PASSWORD_RESET_PER_HOUR:-5}
       RATE_LIMIT_TRUSTED_PROXIES: ${RATE_LIMIT_TRUSTED_PROXIES:-}
     ports:
-      - "127.0.0.1:8080:8080"
+      - "127.0.0.1:${API_BIND_PORT:-8080}:8080"
     healthcheck:
       test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8080/health >/dev/null || exit 1"]
       interval: 15s
