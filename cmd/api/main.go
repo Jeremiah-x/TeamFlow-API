@@ -4,7 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log"
+	"log/slog"
 	"net/http"
 	"os"
 	"os/signal"
@@ -16,6 +16,7 @@ import (
 	"github.com/jeremiah-x2/teamflow-api/internal/database"
 	"github.com/jeremiah-x2/teamflow-api/internal/handler"
 	"github.com/jeremiah-x2/teamflow-api/internal/jobs"
+	"github.com/jeremiah-x2/teamflow-api/internal/observability"
 	"github.com/jeremiah-x2/teamflow-api/internal/ratelimit"
 	"github.com/jeremiah-x2/teamflow-api/internal/repository"
 	"github.com/jeremiah-x2/teamflow-api/internal/server"
@@ -23,17 +24,22 @@ import (
 )
 
 func main() {
-	if err := run(); err != nil {
-		log.Printf("TeamFlow API stopped with error: %v", err)
+	bootLogger := observability.NewJSONLogger(slog.LevelInfo, os.Stdout)
+	if err := run(bootLogger); err != nil {
+		bootLogger.Error("TeamFlow API stopped with error", "error", err)
 		os.Exit(1)
 	}
 }
 
-func run() error {
+func run(bootLogger *slog.Logger) error {
 	cfg, err := config.LoadForAPI()
 	if err != nil {
 		return fmt.Errorf("failed to load configuration: %w", err)
 	}
+
+	logger := observability.NewJSONLogger(cfg.LogLevel, os.Stdout)
+	slog.SetDefault(logger)
+
 	ctx, stop := signal.NotifyContext(
 		context.Background(),
 		os.Interrupt,
@@ -41,8 +47,10 @@ func run() error {
 	)
 	defer stop()
 
-	pool, err := database.NewPostgresPool(ctx, cfg.DatabaseURL)
-
+	pool, err := database.NewPostgresPoolWithConfig(ctx, cfg.DatabaseURL, database.PoolConfig{
+		MaxConns: cfg.DBMaxConns,
+		MinConns: cfg.DBMinConns,
+	})
 	if err != nil {
 		return fmt.Errorf("error connecting to database: %w", err)
 	}
@@ -62,21 +70,12 @@ func run() error {
 	}
 	defer func() {
 		if closeErr := redisClient.Close(); closeErr != nil {
-			log.Printf("error closing redis client: %v", closeErr)
+			logger.Error("error closing redis client", "error", closeErr)
 		}
 	}()
-	redisCache := cache.NewRedisCache(redisClient)
 
-	jobsClient, err := jobs.NewClient(redisClient)
-	if err != nil {
-		return fmt.Errorf("error initializing jobs client: %w", err)
-	}
-	defer func() {
-		if closeErr := jobsClient.Close(); closeErr != nil {
-			log.Printf("error closing jobs client: %v", closeErr)
-		}
-	}()
-	_ = jobsClient
+	metrics := observability.NewRegistry()
+	redisCache := cache.NewRedisCache(redisClient).WithMetrics(metrics)
 
 	jobsInspector, err := jobs.NewInspector(redisClient)
 	if err != nil {
@@ -84,7 +83,7 @@ func run() error {
 	}
 	defer func() {
 		if closeErr := jobsInspector.Close(); closeErr != nil {
-			log.Printf("error closing jobs inspector: %v", closeErr)
+			logger.Error("error closing jobs inspector", "error", closeErr)
 		}
 	}()
 	jobsHandler := handler.NewJobsHandler(jobsInspector)
@@ -107,28 +106,28 @@ func run() error {
 		WithPasswordReset(passwordResetRepository, outboxRepository, cfg.AppBaseURL)
 	authHandler := handler.NewAuthHandler(userService)
 
-	//Organization dependencies
+	// Organization dependencies
 	organizationRepository := repository.NewOrganizationRepository(pool)
 	organizationService := service.NewOrganizationService(organizationRepository).
 		WithActivity(txManager, activityRepository).
 		WithCache(redisCache, cfg.CacheOrgTTL, cfg.CacheRoleTTL)
 	organizationHandler := handler.NewOrganizationHandler(organizationService)
 
-	// invitation dependencies
+	// Invitation dependencies
 	invitationRepository := repository.NewInvitationRepository(pool)
 	invitationService := service.NewInvitationService(invitationRepository, userRepository, organizationRepository).
 		WithActivity(txManager, activityRepository).
 		WithOutbox(txManager, outboxRepository)
 	invitationHandler := handler.NewInvitationHandler(invitationService)
 
-	// project dependencies
+	// Project dependencies
 	projectRepository := repository.NewProjectRepository(pool)
 	projectService := service.NewProjectService(projectRepository).
 		WithActivity(txManager, activityRepository).
 		WithCache(redisCache, cfg.CacheProjectTTL)
 	projectHandler := handler.NewProjectHandler(projectService)
 
-	// task dependencies
+	// Task dependencies
 	taskRepository := repository.NewTaskRepository(pool)
 	reminderRepository := repository.NewReminderRepository(pool)
 	reminderService := service.NewReminderService(reminderRepository)
@@ -138,17 +137,17 @@ func run() error {
 		WithReminders(txManager, reminderService)
 	taskHandler := handler.NewTaskHandler(taskService)
 
-	// notification dependencies
+	// Notification dependencies
 	notificationRepository := repository.NewNotificationRepository(pool)
 	notificationService := service.NewNotificationService(notificationRepository, organizationRepository)
 	notificationHandler := handler.NewNotificationHandler(notificationService)
 
-	// comment dependencies
+	// Comment dependencies
 	commentRepository := repository.NewCommentRepository(pool)
 	commentService := service.NewCommentService(commentRepository, taskRepository, organizationRepository).WithActivity(txManager, activityRepository)
 	commentHandler := handler.NewCommentHandler(commentService)
 
-	// activity dependencies
+	// Activity dependencies
 	activityService := service.NewActivityService(activityRepository, projectRepository, taskRepository)
 	activityHandler := handler.NewActivityHandler(activityService)
 
@@ -163,6 +162,8 @@ func run() error {
 		activityHandler,
 		organizationService,
 		cfg.JWTSecret,
+		server.WithLogger(logger),
+		server.WithMetrics(metrics),
 		server.WithRedisHealth(redisCache),
 		server.WithNotificationHandler(notificationHandler),
 		server.WithJobsHandler(jobsHandler, cfg.InternalAdminToken),
@@ -174,6 +175,7 @@ func run() error {
 			InvitePerHour:    cfg.RateLimitInvitePerHour,
 			PassResetPerHour: cfg.RateLimitPassResetPerHour,
 			TrustedProxies:   cfg.RateLimitTrustedProxies,
+			Metrics:          metrics,
 		}),
 	)
 	addr := ":" + cfg.Port
@@ -190,7 +192,12 @@ func run() error {
 	serverErr := make(chan error, 1)
 
 	go func() {
-		log.Printf("TeamFlow API running in %s mode on %s", cfg.AppEnv, addr)
+		logger.Info("TeamFlow API listening",
+			"app_env", cfg.AppEnv,
+			"addr", addr,
+			"db_max_conns", cfg.DBMaxConns,
+			"db_min_conns", cfg.DBMinConns,
+		)
 
 		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			serverErr <- err
@@ -201,16 +208,15 @@ func run() error {
 
 	select {
 	case <-ctx.Done():
-		log.Println("Shutdown signal received")
+		logger.Info("shutdown signal received", "shutdown_timeout", cfg.HTTPShutdownTimeout.String())
 	case err := <-serverErr:
 		runErr = fmt.Errorf("HTTP server failed: %w", err)
 	}
 
 	shutdownCtx, cancel := context.WithTimeout(
 		context.Background(),
-		10*time.Second,
+		cfg.HTTPShutdownTimeout,
 	)
-
 	defer cancel()
 
 	if err := srv.Shutdown(shutdownCtx); err != nil {
@@ -218,18 +224,17 @@ func run() error {
 			runErr,
 			fmt.Errorf("graceful shutdown failed: %w", err),
 		)
-		log.Printf("Graceful shutdown failed: %v", err)
+		logger.Error("graceful shutdown failed", "error", err)
 
 		if closeErr := srv.Close(); closeErr != nil {
 			runErr = errors.Join(
 				runErr,
-				fmt.Errorf("Forced server close failed: %w", closeErr),
+				fmt.Errorf("forced server close failed: %w", closeErr),
 			)
 		}
 	}
 
-	log.Println("TeamFlow API stopped")
-
+	logger.Info("TeamFlow API stopped")
+	_ = bootLogger
 	return runErr
-
 }

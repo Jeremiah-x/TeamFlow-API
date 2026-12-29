@@ -1,0 +1,141 @@
+
+services:
+  # Public HTTP API
+  - type: web
+    name: teamflow-api
+    runtime: docker
+    region: frankfurt
+    plan: starter
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    autoDeployTrigger: checksPass
+    healthCheckPath: /ready
+    maxShutdownDelaySeconds: 25
+
+    preDeployCommand: goose -dir /app/migrations postgres "$DATABASE_URL" up
+
+    envVars:
+      - key: APP_ENV
+        value: production
+
+      - key: PORT
+        value: "10000"
+
+      - key: LOG_LEVEL
+        value: info
+
+      - key: DATABASE_URL
+        fromDatabase:
+          name: teamflow-db
+          property: connectionString
+
+      - key: DB_MAX_CONNS
+        value: "10"
+
+      - key: DB_MIN_CONNS
+        value: "2"
+
+      - key: DB_REQUIRE_SSL
+        value: "false"
+
+      - key: HTTP_SHUTDOWN_TIMEOUT
+        value: 20s
+
+      - key: JWT_SECRET
+        generateValue: true
+
+      - key: INTERNAL_ADMIN_TOKEN
+        generateValue: true
+
+      - key: REDIS_URL
+        fromService:
+          name: teamflow-redis
+          type: keyvalue
+          property: connectionString
+
+      - key: APP_BASE_URL
+        sync: false
+
+      - key: CORS_ALLOWED_ORIGINS
+        sync: false
+
+  # Background worker
+  - type: worker
+    name: teamflow-worker
+    runtime: docker
+    region: frankfurt
+    plan: starter
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    dockerCommand: /usr/local/bin/teamflow-worker
+    autoDeployTrigger: checksPass
+    maxShutdownDelaySeconds: 35
+
+    envVars:
+      - key: APP_ENV
+        value: production
+
+      - key: LOG_LEVEL
+        value: info
+
+      - key: DATABASE_URL
+        fromDatabase:
+          name: teamflow-db
+          property: connectionString
+
+      - key: DB_MAX_CONNS
+        value: "10"
+
+      - key: DB_MIN_CONNS
+        value: "2"
+
+      - key: DB_REQUIRE_SSL
+        value: "false"
+
+      - key: WORKER_SHUTDOWN_TIMEOUT
+        value: 30s
+
+      - key: REDIS_URL
+        fromService:
+          name: teamflow-redis
+          type: keyvalue
+          property: connectionString
+
+      - key: RETENTION_ENABLED
+        value: "true"
+
+      - key: RETENTION_INTERVAL
+        value: 1h
+
+      - key: RETENTION_OUTBOX_TTL
+        value: 168h
+
+      - key: RETENTION_TOKEN_TTL
+        value: 168h
+
+      - key: RETENTION_REMINDER_TTL
+        value: 720h
+
+      - key: RESEND_API_KEY
+        sync: false
+
+      - key: EMAIL_FROM
+        sync: false
+
+      - key: APP_BASE_URL
+        sync: false
+
+  # Managed Redis-compatible Key Value
+  - type: keyvalue
+    name: teamflow-redis
+    region: frankfurt
+    plan: starter
+    maxmemoryPolicy: noeviction
+    ipAllowList: []
+
+databases:
+  # Managed PostgreSQL
+  - name: teamflow-db
+    region: frankfurt
+    plan: basic-256mb
+    postgresMajorVersion: "17"

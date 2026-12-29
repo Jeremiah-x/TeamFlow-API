@@ -120,3 +120,33 @@ func (r *PasswordResetRepository) ConsumePasswordResetToken(ctx context.Context,
 
 	return userID.String(), nil
 }
+
+// PurgeExpiredTokens deletes up to limit password reset tokens whose expiry or usage timestamp is older than olderThan.
+func (r *PasswordResetRepository) PurgeExpiredTokens(ctx context.Context, olderThan time.Duration, limit int) (int64, error) {
+	if olderThan <= 0 {
+		return 0, errors.New("olderThan must be positive")
+	}
+	if limit <= 0 {
+		limit = 500
+	}
+
+	const query = `
+		WITH stale AS (
+			SELECT id
+			FROM password_reset_tokens
+			WHERE expires_at < NOW() - ($1 * INTERVAL '1 millisecond')
+			   OR (used_at IS NOT NULL AND used_at < NOW() - ($1 * INTERVAL '1 millisecond'))
+			ORDER BY expires_at ASC
+			LIMIT $2
+		)
+		DELETE FROM password_reset_tokens prt
+		USING stale s
+		WHERE prt.id = s.id
+	`
+
+	tag, err := database.Conn(ctx, r.pool).Exec(ctx, query, olderThan.Milliseconds(), limit)
+	if err != nil {
+		return 0, fmt.Errorf("purge expired password reset tokens: %w", err)
+	}
+	return tag.RowsAffected(), nil
+}

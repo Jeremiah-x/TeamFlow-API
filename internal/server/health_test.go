@@ -90,3 +90,61 @@ func TestHealthHandler(t *testing.T) {
 	}
 
 }
+
+func TestReadyHandler(t *testing.T) {
+	tests := []struct {
+		name           string
+		expectedStatus int
+		expectedBody   string
+		db             fakeDB
+		redis          Pinger
+	}{
+		{
+			name:           "DB connected without Redis configured",
+			expectedStatus: http.StatusOK,
+			expectedBody:   `{"status":"ready","database":"connected"}`,
+			db:             fakeDB{err: nil},
+		},
+		{
+			name:           "DB and Redis connected",
+			expectedStatus: http.StatusOK,
+			expectedBody:   `{"status":"ready","database":"connected","redis":"connected"}`,
+			db:             fakeDB{err: nil},
+			redis:          fakeDB{err: nil},
+		},
+		{
+			name:           "DB connected and Redis disconnected returns 503",
+			expectedStatus: http.StatusServiceUnavailable,
+			expectedBody:   `{"status":"not_ready","database":"connected","redis":"disconnected"}`,
+			db:             fakeDB{err: nil},
+			redis:          fakeDB{err: errors.New("redis unavailable")},
+		},
+		{
+			name:           "DB disconnected returns 503",
+			expectedStatus: http.StatusServiceUnavailable,
+			expectedBody:   `{"status":"not_ready","database":"disconnected"}`,
+			db:             fakeDB{err: errors.New("database unavailable")},
+			redis:          fakeDB{err: nil},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			server := &Server{
+				DB:    tc.db,
+				Redis: tc.redis,
+			}
+			req := httptest.NewRequest(http.MethodGet, "/ready", nil)
+			rec := httptest.NewRecorder()
+
+			server.readyHandler(rec, req)
+
+			if rec.Code != tc.expectedStatus {
+				t.Fatalf("expected status %d, got %d", tc.expectedStatus, rec.Code)
+			}
+			if rec.Body.String() != tc.expectedBody {
+				t.Errorf("expected body %q, got %q", tc.expectedBody, rec.Body.String())
+			}
+		})
+	}
+}

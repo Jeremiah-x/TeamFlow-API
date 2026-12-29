@@ -22,6 +22,11 @@ const (
 	FailOpen FailureMode = "fail_open"
 )
 
+// RateLimitMetrics records rate limiting outcomes by scope and decision.
+type RateLimitMetrics interface {
+	ObserveRateLimitDecision(scope, decision string)
+}
+
 // RateLimitPolicy configures a rate-limiting middleware instance.
 type RateLimitPolicy struct {
 	Scope       string
@@ -29,6 +34,7 @@ type RateLimitPolicy struct {
 	Window      time.Duration
 	FailureMode FailureMode
 	KeyFunc     func(r *http.Request) string
+	Metrics     RateLimitMetrics
 }
 
 // RateLimit enforces a distributed rate limit using limiter and policy.
@@ -63,6 +69,9 @@ func RateLimit(limiter ratelimit.Limiter, policy RateLimitPolicy) func(http.Hand
 					"key", key,
 					"error", err,
 				)
+				if policy.Metrics != nil {
+					policy.Metrics.ObserveRateLimitDecision(policy.Scope, "error_"+string(failureMode))
+				}
 				if failureMode == FailClosed {
 					writeRateLimitError(w, http.StatusServiceUnavailable, `{"error":"rate limiter unavailable"}`)
 					return
@@ -76,6 +85,9 @@ func RateLimit(limiter ratelimit.Limiter, policy RateLimitPolicy) func(http.Hand
 			w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(res.ResetAt.Unix(), 10))
 
 			if !res.Allowed {
+				if policy.Metrics != nil {
+					policy.Metrics.ObserveRateLimitDecision(policy.Scope, "denied")
+				}
 				retryAfterSec := int(math.Ceil(res.RetryAfter.Seconds()))
 				if retryAfterSec < 1 {
 					retryAfterSec = 1
@@ -85,6 +97,9 @@ func RateLimit(limiter ratelimit.Limiter, policy RateLimitPolicy) func(http.Hand
 				return
 			}
 
+			if policy.Metrics != nil {
+				policy.Metrics.ObserveRateLimitDecision(policy.Scope, "allowed")
+			}
 			next.ServeHTTP(w, r)
 		})
 	}

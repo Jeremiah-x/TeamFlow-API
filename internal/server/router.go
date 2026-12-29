@@ -2,7 +2,7 @@ package server
 
 import (
 	"context"
-	"log"
+	"log/slog"
 	"net"
 	"net/http"
 	"time"
@@ -11,6 +11,7 @@ import (
 	"github.com/go-chi/chi/v5/middleware"
 	"github.com/jeremiah-x2/teamflow-api/internal/handler"
 	customMiddleware "github.com/jeremiah-x2/teamflow-api/internal/middleware"
+	"github.com/jeremiah-x2/teamflow-api/internal/observability"
 	"github.com/jeremiah-x2/teamflow-api/internal/ratelimit"
 )
 
@@ -25,11 +26,14 @@ type RateLimitConfig struct {
 	InvitePerHour    int
 	PassResetPerHour int
 	TrustedProxies   []*net.IPNet
+	Metrics          customMiddleware.RateLimitMetrics
 }
 
 type Server struct {
 	DB                  Pinger
 	Redis               Pinger
+	Logger              *slog.Logger
+	Metrics             *observability.Registry
 	NotificationHandler *handler.NotificationHandler
 	JobsHandler         *handler.JobsHandler
 	InternalAdminToken  string
@@ -89,6 +93,20 @@ func WithDebugRoutes(enabled bool) RouterOption {
 	}
 }
 
+// WithLogger configures the structured logger used by HTTP request logging and probe handlers.
+func WithLogger(logger *slog.Logger) RouterOption {
+	return func(s *Server) {
+		s.Logger = logger
+	}
+}
+
+// WithMetrics enables Prometheus metrics collection and exposes GET /internal/metrics behind InternalAdminMiddleware.
+func WithMetrics(metrics *observability.Registry) RouterOption {
+	return func(s *Server) {
+		s.Metrics = metrics
+	}
+}
+
 func NewRouter(
 	db Pinger,
 	authHandler *handler.AuthHandler,
@@ -113,13 +131,15 @@ func NewRouter(
 	}
 
 	r := chi.NewRouter()
-	r.Use(middleware.Logger)
+	r.Use(middleware.RequestID)
+	r.Use(customMiddleware.RequestLogger(s.logger(), s.Metrics))
 	r.Use(middleware.Recoverer)
 	if s.CORSConfig != nil {
 		r.Use(customMiddleware.CORS(*s.CORSConfig))
 	}
 
 	r.Get("/health", s.healthHandler)
+	r.Get("/ready", s.readyHandler)
 	if s.DebugRoutes {
 		r.Get("/hello", s.helloHandler)
 		r.Get("/slow", s.slowHandler)
@@ -127,12 +147,16 @@ func NewRouter(
 
 	r.Group(func(r chi.Router) {
 		if s.RateLimiter != nil && s.RateLimitConfig.AuthPerMin > 0 {
-			r.Use(customMiddleware.AuthIPRateLimit(
-				s.RateLimiter,
-				s.RateLimitConfig.AuthPerMin,
-				time.Minute,
-				s.RateLimitConfig.TrustedProxies,
-			))
+			r.Use(customMiddleware.RateLimit(s.RateLimiter, customMiddleware.RateLimitPolicy{
+				Scope:       "auth_ip",
+				Limit:       s.RateLimitConfig.AuthPerMin,
+				Window:      time.Minute,
+				FailureMode: customMiddleware.FailClosed,
+				Metrics:     s.rateLimitMetrics(),
+				KeyFunc: func(r *http.Request) string {
+					return ratelimit.AuthKey(customMiddleware.ClientIP(r, s.RateLimitConfig.TrustedProxies))
+				},
+			}))
 		}
 		r.Post("/auth/register", authHandler.Register)
 		r.Post("/auth/login", authHandler.Login)
@@ -143,12 +167,16 @@ func NewRouter(
 
 	r.Group(func(r chi.Router) {
 		if s.RateLimiter != nil && s.RateLimitConfig.PassResetPerHour > 0 {
-			r.Use(customMiddleware.PasswordResetIPRateLimit(
-				s.RateLimiter,
-				s.RateLimitConfig.PassResetPerHour,
-				time.Hour,
-				s.RateLimitConfig.TrustedProxies,
-			))
+			r.Use(customMiddleware.RateLimit(s.RateLimiter, customMiddleware.RateLimitPolicy{
+				Scope:       "password_reset_ip",
+				Limit:       s.RateLimitConfig.PassResetPerHour,
+				Window:      time.Hour,
+				FailureMode: customMiddleware.FailClosed,
+				Metrics:     s.rateLimitMetrics(),
+				KeyFunc: func(r *http.Request) string {
+					return ratelimit.PasswordResetKey(customMiddleware.ClientIP(r, s.RateLimitConfig.TrustedProxies))
+				},
+			}))
 		}
 		r.Post("/auth/forgot-password", authHandler.ForgotPassword)
 	})
@@ -157,11 +185,20 @@ func NewRouter(
 	r.Group(func(r chi.Router) {
 		r.Use(customMiddleware.AuthMiddleware(jwtSecret))
 		if s.RateLimiter != nil && s.RateLimitConfig.UserPerMin > 0 {
-			r.Use(customMiddleware.UserAPIRateLimit(
-				s.RateLimiter,
-				s.RateLimitConfig.UserPerMin,
-				time.Minute,
-			))
+			r.Use(customMiddleware.RateLimit(s.RateLimiter, customMiddleware.RateLimitPolicy{
+				Scope:       "user_api",
+				Limit:       s.RateLimitConfig.UserPerMin,
+				Window:      time.Minute,
+				FailureMode: customMiddleware.FailOpen,
+				Metrics:     s.rateLimitMetrics(),
+				KeyFunc: func(r *http.Request) string {
+					userID, ok := customMiddleware.GetUserID(r.Context())
+					if !ok || userID == "" {
+						return ""
+					}
+					return ratelimit.UserKey(userID)
+				},
+			}))
 		}
 
 		r.Get("/profile", authHandler.Profile)
@@ -200,11 +237,20 @@ func NewRouter(
 				customMiddleware.OrganizationAuthMiddleware(orgService, "create"),
 			}
 			if s.RateLimiter != nil && s.RateLimitConfig.InvitePerHour > 0 {
-				inviteMiddleware = append(inviteMiddleware, customMiddleware.InvitationRateLimit(
-					s.RateLimiter,
-					s.RateLimitConfig.InvitePerHour,
-					time.Hour,
-				))
+				inviteMiddleware = append(inviteMiddleware, customMiddleware.RateLimit(s.RateLimiter, customMiddleware.RateLimitPolicy{
+					Scope:       "invitation_create",
+					Limit:       s.RateLimitConfig.InvitePerHour,
+					Window:      time.Hour,
+					FailureMode: customMiddleware.FailClosed,
+					Metrics:     s.rateLimitMetrics(),
+					KeyFunc: func(r *http.Request) string {
+						userID, ok := customMiddleware.GetUserID(r.Context())
+						if !ok || userID == "" {
+							return ""
+						}
+						return ratelimit.InvitationKey(userID)
+					},
+				}))
 			}
 			r.With(inviteMiddleware...).
 				Post("/invitations", invitationHandler.InviteMember)
@@ -272,20 +318,44 @@ func NewRouter(
 		})
 	})
 
-	if s.JobsHandler != nil {
-		r.Route("/internal/jobs", func(r chi.Router) {
+	if s.JobsHandler != nil || s.Metrics != nil {
+		r.Route("/internal", func(r chi.Router) {
 			r.Use(customMiddleware.InternalAdminMiddleware(s.InternalAdminToken))
-			r.Get("/queues", s.JobsHandler.ListQueues)
-			r.Get("/failed", s.JobsHandler.ListFailedJobs)
-			r.Post("/failed/{queue}/{task_id}/retry", s.JobsHandler.RetryFailedJob)
+			if s.Metrics != nil {
+				r.Handle("/metrics", s.Metrics.Handler())
+			}
+			if s.JobsHandler != nil {
+				r.Route("/jobs", func(r chi.Router) {
+					r.Get("/queues", s.JobsHandler.ListQueues)
+					r.Get("/failed", s.JobsHandler.ListFailedJobs)
+					r.Post("/failed/{queue}/{task_id}/retry", s.JobsHandler.RetryFailedJob)
+				})
+			}
 		})
 	}
 
 	return r
 }
 
+func (s *Server) logger() *slog.Logger {
+	if s.Logger != nil {
+		return s.Logger
+	}
+	return slog.Default()
+}
+
+func (s *Server) rateLimitMetrics() customMiddleware.RateLimitMetrics {
+	if s.RateLimitConfig.Metrics != nil {
+		return s.RateLimitConfig.Metrics
+	}
+	if s.Metrics != nil {
+		return s.Metrics
+	}
+	return nil
+}
+
 func (s *Server) slowHandler(w http.ResponseWriter, r *http.Request) {
-	log.Println("Slow request started")
+	s.logger().Info("slow request started", "path", r.URL.Path)
 	time.Sleep(8 * time.Second)
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
@@ -293,7 +363,7 @@ func (s *Server) slowHandler(w http.ResponseWriter, r *http.Request) {
 	_, err := w.Write([]byte(`{"status":"ok","message":"slow request completed"}`))
 
 	if err != nil {
-		log.Printf("failed to write slow request: %v", err)
+		s.logger().Error("failed to write slow response", "error", err)
 	}
 }
 
@@ -303,24 +373,29 @@ func (s *Server) helloHandler(w http.ResponseWriter, r *http.Request) {
 
 	_, err := w.Write([]byte(`{"status":"ok","message":"Welcome to the TeamFlow API"}`))
 	if err != nil {
-		log.Printf("failed to write hello response: %v", err)
+		s.logger().Error("failed to write hello response", "error", err)
 	}
 }
 
+const probePingTimeout = 2 * time.Second
+
 func (s *Server) healthHandler(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
-	if err := s.DB.Ping(r.Context()); err != nil {
+
+	pingCtx, cancel := context.WithTimeout(r.Context(), probePingTimeout)
+	defer cancel()
+
+	if err := s.DB.Ping(pingCtx); err != nil {
 		w.WriteHeader(http.StatusServiceUnavailable)
-		_, writeErr := w.Write([]byte(`{"status":"error","database":"disconnected"}`))
-		if writeErr != nil {
-			log.Printf("failed to write health response: %v", writeErr)
+		if _, writeErr := w.Write([]byte(`{"status":"error","database":"disconnected"}`)); writeErr != nil {
+			s.logger().Error("failed to write health response", "error", writeErr)
 		}
 		return
 	}
 
 	body := `{"status":"ok","database":"connected"}`
 	if s.Redis != nil {
-		if err := s.Redis.Ping(r.Context()); err != nil {
+		if err := s.Redis.Ping(pingCtx); err != nil {
 			body = `{"status":"ok","database":"connected","redis":"disconnected"}`
 		} else {
 			body = `{"status":"ok","database":"connected","redis":"connected"}`
@@ -329,8 +404,42 @@ func (s *Server) healthHandler(w http.ResponseWriter, r *http.Request) {
 
 	w.WriteHeader(http.StatusOK)
 
-	_, err := w.Write([]byte(body))
-	if err != nil {
-		log.Printf("failed to write head response: %v", err)
+	if _, err := w.Write([]byte(body)); err != nil {
+		s.logger().Error("failed to write health response", "error", err)
+	}
+}
+
+func (s *Server) readyHandler(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json")
+
+	pingCtx, cancel := context.WithTimeout(r.Context(), probePingTimeout)
+	defer cancel()
+
+	if err := s.DB.Ping(pingCtx); err != nil {
+		w.WriteHeader(http.StatusServiceUnavailable)
+		if _, writeErr := w.Write([]byte(`{"status":"not_ready","database":"disconnected"}`)); writeErr != nil {
+			s.logger().Error("failed to write ready response", "error", writeErr)
+		}
+		return
+	}
+
+	if s.Redis != nil {
+		if err := s.Redis.Ping(pingCtx); err != nil {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			if _, writeErr := w.Write([]byte(`{"status":"not_ready","database":"connected","redis":"disconnected"}`)); writeErr != nil {
+				s.logger().Error("failed to write ready response", "error", writeErr)
+			}
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+		if _, writeErr := w.Write([]byte(`{"status":"ready","database":"connected","redis":"connected"}`)); writeErr != nil {
+			s.logger().Error("failed to write ready response", "error", writeErr)
+		}
+		return
+	}
+
+	w.WriteHeader(http.StatusOK)
+	if _, writeErr := w.Write([]byte(`{"status":"ready","database":"connected"}`)); writeErr != nil {
+		s.logger().Error("failed to write ready response", "error", writeErr)
 	}
 }

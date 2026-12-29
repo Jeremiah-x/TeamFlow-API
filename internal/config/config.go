@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"log/slog"
 	"net"
 	"net/url"
 	"os"
@@ -11,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jeremiah-x2/teamflow-api/internal/observability"
 	"github.com/joho/godotenv"
 	"github.com/redis/go-redis/v9"
 )
@@ -32,6 +34,14 @@ const (
 	defaultRateLimitUserPerMin     = 120
 	defaultRateLimitInvitePerHr    = 10
 	defaultRateLimitPassResetPerHr = 5
+	defaultDBMaxConns              = 10
+	defaultDBMinConns              = 2
+	defaultHTTPShutdownTimeout     = 20 * time.Second
+	defaultWorkerShutdownTimeout   = 30 * time.Second
+	defaultRetentionInterval       = 1 * time.Hour
+	defaultRetentionOutboxTTL      = 7 * 24 * time.Hour
+	defaultRetentionTokenTTL       = 7 * 24 * time.Hour
+	defaultRetentionReminderTTL    = 30 * 24 * time.Hour
 )
 
 // Role identifies which TeamFlow executable is loading configuration so service-specific
@@ -46,8 +56,12 @@ const (
 
 type Config struct {
 	AppEnv                    string
+	LogLevel                  slog.Level
 	Port                      string
 	DatabaseURL               string
+	DBMaxConns                int32
+	DBMinConns                int32
+	DBRequireSSL              bool
 	JWTSecret                 string
 	RedisURL                  string
 	RedisAddr                 string
@@ -59,7 +73,14 @@ type Config struct {
 	CacheOrgTTL               time.Duration
 	CacheProjectTTL           time.Duration
 	CacheRoleTTL              time.Duration
+	HTTPShutdownTimeout       time.Duration
 	WorkerConcurrency         int
+	WorkerShutdownTimeout     time.Duration
+	RetentionEnabled          bool
+	RetentionInterval         time.Duration
+	RetentionOutboxTTL        time.Duration
+	RetentionTokenTTL         time.Duration
+	RetentionReminderTTL      time.Duration
 	ResendAPIKey              string
 	EmailFrom                 string
 	AppBaseURL                string
@@ -113,6 +134,11 @@ func loadForRole(role Role) (Config, error) {
 	appEnv := rawAppEnv
 	isProd := appEnv == "production"
 
+	logLevel, err := observability.ParseLogLevel(os.Getenv("LOG_LEVEL"))
+	if err != nil {
+		return Config{}, err
+	}
+
 	port := strings.TrimSpace(os.Getenv("PORT"))
 	if port == "" {
 		port = defaultPort
@@ -121,6 +147,27 @@ func loadForRole(role Role) (Config, error) {
 	databaseURL := strings.TrimSpace(os.Getenv("DATABASE_URL"))
 	if databaseURL == "" {
 		return Config{}, errors.New("DATABASE_URL is required")
+	}
+	dbRequireSSL, err := parseBoolEnv("DB_REQUIRE_SSL", false)
+	if err != nil {
+		return Config{}, err
+	}
+	if dbRequireSSL {
+		if err := validateDatabaseSSLMode(databaseURL); err != nil {
+			return Config{}, err
+		}
+	}
+
+	dbMaxConns, err := parsePositiveIntEnv("DB_MAX_CONNS", defaultDBMaxConns)
+	if err != nil {
+		return Config{}, err
+	}
+	dbMinConns, err := parseNonNegativeIntEnv("DB_MIN_CONNS", defaultDBMinConns)
+	if err != nil {
+		return Config{}, err
+	}
+	if dbMinConns > dbMaxConns {
+		return Config{}, fmt.Errorf("DB_MIN_CONNS (%d) must not exceed DB_MAX_CONNS (%d)", dbMinConns, dbMaxConns)
 	}
 
 	jwtSecret := strings.TrimSpace(os.Getenv("JWT_SECRET"))
@@ -165,6 +212,36 @@ func loadForRole(role Role) (Config, error) {
 			return Config{}, fmt.Errorf("invalid WORKER_CONCURRENCY %q: must be a positive integer", rawConc)
 		}
 		workerConcurrency = parsedConc
+	}
+
+	httpShutdownTimeout, err := parsePositiveDurationEnv("HTTP_SHUTDOWN_TIMEOUT", defaultHTTPShutdownTimeout)
+	if err != nil {
+		return Config{}, err
+	}
+	workerShutdownTimeout, err := parsePositiveDurationEnv("WORKER_SHUTDOWN_TIMEOUT", defaultWorkerShutdownTimeout)
+	if err != nil {
+		return Config{}, err
+	}
+
+	retentionEnabled, err := parseBoolEnv("RETENTION_ENABLED", true)
+	if err != nil {
+		return Config{}, err
+	}
+	retentionInterval, err := parsePositiveDurationEnv("RETENTION_INTERVAL", defaultRetentionInterval)
+	if err != nil {
+		return Config{}, err
+	}
+	retentionOutboxTTL, err := parsePositiveDurationEnv("RETENTION_OUTBOX_TTL", defaultRetentionOutboxTTL)
+	if err != nil {
+		return Config{}, err
+	}
+	retentionTokenTTL, err := parsePositiveDurationEnv("RETENTION_TOKEN_TTL", defaultRetentionTokenTTL)
+	if err != nil {
+		return Config{}, err
+	}
+	retentionReminderTTL, err := parsePositiveDurationEnv("RETENTION_REMINDER_TTL", defaultRetentionReminderTTL)
+	if err != nil {
+		return Config{}, err
 	}
 
 	resendAPIKey := strings.TrimSpace(os.Getenv("RESEND_API_KEY"))
@@ -223,7 +300,11 @@ func loadForRole(role Role) (Config, error) {
 	return Config{
 		Port:                      port,
 		AppEnv:                    appEnv,
+		LogLevel:                  logLevel,
 		DatabaseURL:               databaseURL,
+		DBMaxConns:                int32(dbMaxConns),
+		DBMinConns:                int32(dbMinConns),
+		DBRequireSSL:              dbRequireSSL,
 		JWTSecret:                 jwtSecret,
 		RedisURL:                  redisCfg.url,
 		RedisAddr:                 redisCfg.addr,
@@ -235,7 +316,14 @@ func loadForRole(role Role) (Config, error) {
 		CacheOrgTTL:               cacheOrgTTL,
 		CacheProjectTTL:           cacheProjectTTL,
 		CacheRoleTTL:              cacheRoleTTL,
+		HTTPShutdownTimeout:       httpShutdownTimeout,
 		WorkerConcurrency:         workerConcurrency,
+		WorkerShutdownTimeout:     workerShutdownTimeout,
+		RetentionEnabled:          retentionEnabled,
+		RetentionInterval:         retentionInterval,
+		RetentionOutboxTTL:        retentionOutboxTTL,
+		RetentionTokenTTL:         retentionTokenTTL,
+		RetentionReminderTTL:      retentionReminderTTL,
 		ResendAPIKey:              resendAPIKey,
 		EmailFrom:                 emailFrom,
 		AppBaseURL:                appBaseURL,
@@ -431,6 +519,34 @@ func parsePositiveIntEnv(key string, fallback int) (int, error) {
 		return 0, fmt.Errorf("invalid %s %q: must be a positive integer", key, raw)
 	}
 	return v, nil
+}
+
+func parseNonNegativeIntEnv(key string, fallback int) (int, error) {
+	raw := strings.TrimSpace(os.Getenv(key))
+	if raw == "" {
+		return fallback, nil
+	}
+	v, err := strconv.Atoi(raw)
+	if err != nil || v < 0 {
+		return 0, fmt.Errorf("invalid %s %q: must be a non-negative integer", key, raw)
+	}
+	return v, nil
+}
+
+func validateDatabaseSSLMode(databaseURL string) error {
+	u, err := url.Parse(strings.TrimSpace(databaseURL))
+	if err == nil && u.Scheme != "" {
+		sslMode := strings.ToLower(strings.TrimSpace(u.Query().Get("sslmode")))
+		if sslMode == "" || sslMode == "disable" {
+			return fmt.Errorf("DATABASE_URL must enable TLS (e.g. sslmode=require or verify-full) when DB_REQUIRE_SSL=true")
+		}
+		return nil
+	}
+	lower := strings.ToLower(databaseURL)
+	if strings.Contains(lower, "sslmode=disable") || !strings.Contains(lower, "sslmode=") {
+		return fmt.Errorf("DATABASE_URL must enable TLS (e.g. sslmode=require or verify-full) when DB_REQUIRE_SSL=true")
+	}
+	return nil
 }
 
 func parseTrustedProxiesEnv(raw string) ([]*net.IPNet, error) {

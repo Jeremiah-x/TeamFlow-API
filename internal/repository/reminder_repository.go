@@ -376,3 +376,33 @@ func (r *ReminderRepository) RecordReminderAttemptError(ctx context.Context, rem
 	}
 	return nil
 }
+
+// PurgeCompletedReminders deletes up to limit sent or cancelled reminders older than olderThan.
+func (r *ReminderRepository) PurgeCompletedReminders(ctx context.Context, olderThan time.Duration, limit int) (int64, error) {
+	if olderThan <= 0 {
+		return 0, errors.New("olderThan must be positive")
+	}
+	if limit <= 0 {
+		limit = 500
+	}
+
+	const query = `
+		WITH stale AS (
+			SELECT id
+			FROM task_reminders
+			WHERE status IN ('sent', 'cancelled')
+			  AND updated_at < NOW() - ($1 * INTERVAL '1 millisecond')
+			ORDER BY updated_at ASC
+			LIMIT $2
+		)
+		DELETE FROM task_reminders r
+		USING stale s
+		WHERE r.id = s.id
+	`
+
+	tag, err := database.Conn(ctx, r.pool).Exec(ctx, query, olderThan.Milliseconds(), limit)
+	if err != nil {
+		return 0, fmt.Errorf("purge completed task reminders: %w", err)
+	}
+	return tag.RowsAffected(), nil
+}

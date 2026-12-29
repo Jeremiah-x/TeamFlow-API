@@ -13,7 +13,7 @@ import (
 
 const (
 	defaultWorkerConcurrency = 10
-	defaultShutdownTimeout   = 15 * time.Second
+	defaultShutdownTimeout   = 30 * time.Second
 )
 
 // ServerConfig configures Asynq worker execution and graceful shutdown.

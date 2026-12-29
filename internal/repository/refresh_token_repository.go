@@ -168,3 +168,33 @@ func (r *RefreshTokenRepository) RevokeAllUserRefreshTokens(ctx context.Context,
 
 	return nil
 }
+
+// PurgeExpiredTokens deletes up to limit refresh tokens whose expiry or revocation timestamp is older than olderThan.
+func (r *RefreshTokenRepository) PurgeExpiredTokens(ctx context.Context, olderThan time.Duration, limit int) (int64, error) {
+	if olderThan <= 0 {
+		return 0, errors.New("olderThan must be positive")
+	}
+	if limit <= 0 {
+		limit = 500
+	}
+
+	const query = `
+		WITH stale AS (
+			SELECT id
+			FROM refresh_tokens
+			WHERE expires_at < NOW() - ($1 * INTERVAL '1 millisecond')
+			   OR (revoked_at IS NOT NULL AND revoked_at < NOW() - ($1 * INTERVAL '1 millisecond'))
+			ORDER BY expires_at ASC
+			LIMIT $2
+		)
+		DELETE FROM refresh_tokens rt
+		USING stale s
+		WHERE rt.id = s.id
+	`
+
+	tag, err := database.Conn(ctx, r.pool).Exec(ctx, query, olderThan.Milliseconds(), limit)
+	if err != nil {
+		return 0, fmt.Errorf("purge expired refresh tokens: %w", err)
+	}
+	return tag.RowsAffected(), nil
+}

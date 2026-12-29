@@ -72,7 +72,7 @@ func newInvitationTestRouter(svc *FakeInvitationService) http.Handler {
 }
 
 func sampleInvitation() *repository.OrganizationInvitation {
-	now := time.Date(2026, 12, 19, 15, 0, 0, 0, time.UTC)
+	now := time.Now().UTC().Truncate(time.Second)
 	return &repository.OrganizationInvitation{
 		ID:             pgtype.UUID{Bytes: [16]byte{0x55}, Valid: true},
 		OrganizationID: pgtype.UUID{Bytes: [16]byte{0x11}, Valid: true},

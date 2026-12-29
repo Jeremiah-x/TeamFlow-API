@@ -118,10 +118,16 @@ func NewRedisClientWithConfig(ctx context.Context, cfg RedisConfig) (*redis.Clie
 	return client, nil
 }
 
+// CacheMetrics records cache operation outcomes (hit, miss, ok, error).
+type CacheMetrics interface {
+	ObserveCacheOperation(operation, result string)
+}
+
 // RedisCache implements Cache backed by go-redis with JSON serialization.
 type RedisCache struct {
 	client    *redis.Client
 	opTimeout time.Duration
+	metrics   CacheMetrics
 }
 
 // NewRedisCache constructs a RedisCache around an initialized *redis.Client.
@@ -129,6 +135,20 @@ func NewRedisCache(client *redis.Client) *RedisCache {
 	return &RedisCache{
 		client:    client,
 		opTimeout: defaultOperationTimeout,
+	}
+}
+
+// WithMetrics attaches an optional CacheMetrics recorder to RedisCache.
+func (r *RedisCache) WithMetrics(metrics CacheMetrics) *RedisCache {
+	if r != nil {
+		r.metrics = metrics
+	}
+	return r
+}
+
+func (r *RedisCache) recordMetric(operation, result string) {
+	if r != nil && r.metrics != nil {
+		r.metrics.ObserveCacheOperation(operation, result)
 	}
 }
 
@@ -160,15 +180,19 @@ func (r *RedisCache) Get(ctx context.Context, key string, dest any) error {
 	data, err := r.client.Get(opCtx, key).Bytes()
 	if err != nil {
 		if errors.Is(err, redis.Nil) {
+			r.recordMetric("get", "miss")
 			return ErrCacheMiss
 		}
+		r.recordMetric("get", "error")
 		return fmt.Errorf("redis get %q: %w", key, err)
 	}
 
 	if err := json.Unmarshal(data, dest); err != nil {
+		r.recordMetric("get", "error")
 		return fmt.Errorf("decode cached value for %q: %w", key, err)
 	}
 
+	r.recordMetric("get", "hit")
 	return nil
 }
 
@@ -193,9 +217,11 @@ func (r *RedisCache) Set(ctx context.Context, key string, value any, ttl time.Du
 	defer cancel()
 
 	if err := r.client.Set(opCtx, key, payload, ttl).Err(); err != nil {
+		r.recordMetric("set", "error")
 		return fmt.Errorf("redis set %q: %w", key, err)
 	}
 
+	r.recordMetric("set", "ok")
 	return nil
 }
 
@@ -219,9 +245,11 @@ func (r *RedisCache) Delete(ctx context.Context, keys ...string) error {
 	defer cancel()
 
 	if err := r.client.Del(opCtx, filtered...).Err(); err != nil {
+		r.recordMetric("delete", "error")
 		return fmt.Errorf("redis del: %w", err)
 	}
 
+	r.recordMetric("delete", "ok")
 	return nil
 }
 

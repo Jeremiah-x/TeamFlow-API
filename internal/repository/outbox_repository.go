@@ -239,3 +239,34 @@ func (r *OutboxRepository) ReclaimStaleEvents(ctx context.Context, staleAfter ti
 	}
 	return tag.RowsAffected(), nil
 }
+
+// PurgePublishedEvents deletes up to limit published outbox events older than olderThan.
+func (r *OutboxRepository) PurgePublishedEvents(ctx context.Context, olderThan time.Duration, limit int) (int64, error) {
+	if olderThan <= 0 {
+		return 0, errors.New("olderThan must be positive")
+	}
+	if limit <= 0 {
+		limit = 500
+	}
+
+	const query = `
+		WITH stale AS (
+			SELECT id
+			FROM outbox_events
+			WHERE status = 'published'
+			  AND published_at IS NOT NULL
+			  AND published_at < NOW() - ($1 * INTERVAL '1 millisecond')
+			ORDER BY published_at ASC
+			LIMIT $2
+		)
+		DELETE FROM outbox_events o
+		USING stale s
+		WHERE o.id = s.id
+	`
+
+	tag, err := database.Conn(ctx, r.pool).Exec(ctx, query, olderThan.Milliseconds(), limit)
+	if err != nil {
+		return 0, fmt.Errorf("purge published outbox events: %w", err)
+	}
+	return tag.RowsAffected(), nil
+}

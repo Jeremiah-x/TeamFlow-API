@@ -102,6 +102,11 @@ services:
         export REDIS_PASSWORD="$$(tr -d '\r\n' < /run/secrets/redis_password)" &&
         exec /usr/local/bin/teamflow-worker
 
+  migrate:
+    depends_on:
+      postgres:
+        condition: service_healthy
+
 secrets:
   redis_password:
     file: ${REDIS_PASSWORD_FILE:-./secrets/redis_password}

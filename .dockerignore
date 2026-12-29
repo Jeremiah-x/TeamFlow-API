@@ -27,7 +27,6 @@ tmp/
 *.md
 api/
 deployments/
-migrations/
 queries/
 tests/
 Dockerfile

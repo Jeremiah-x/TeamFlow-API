@@ -16,30 +16,38 @@ import (
 	"github.com/jeremiah-x2/teamflow-api/internal/email"
 	"github.com/jeremiah-x2/teamflow-api/internal/jobs"
 	jobhandlers "github.com/jeremiah-x2/teamflow-api/internal/jobs/handlers"
+	"github.com/jeremiah-x2/teamflow-api/internal/observability"
 	"github.com/jeremiah-x2/teamflow-api/internal/outbox"
 	"github.com/jeremiah-x2/teamflow-api/internal/reminder"
 	"github.com/jeremiah-x2/teamflow-api/internal/repository"
+	"github.com/jeremiah-x2/teamflow-api/internal/retention"
 	"github.com/jeremiah-x2/teamflow-api/internal/service"
 )
 
 func main() {
-	logger := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
-	if err := run(logger); err != nil {
-		logger.Error("TeamFlow worker stopped with error", "error", err)
+	bootLogger := observability.NewJSONLogger(slog.LevelInfo, os.Stdout)
+	if err := run(bootLogger); err != nil {
+		bootLogger.Error("TeamFlow worker stopped with error", "error", err)
 		os.Exit(1)
 	}
 }
 
-func run(logger *slog.Logger) error {
+func run(bootLogger *slog.Logger) error {
 	cfg, err := config.LoadForWorker()
 	if err != nil {
 		return fmt.Errorf("failed to load configuration: %w", err)
 	}
 
+	logger := observability.NewJSONLogger(cfg.LogLevel, os.Stdout)
+	slog.SetDefault(logger)
+
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	pool, err := database.NewPostgresPool(ctx, cfg.DatabaseURL)
+	pool, err := database.NewPostgresPoolWithConfig(ctx, cfg.DatabaseURL, database.PoolConfig{
+		MaxConns: cfg.DBMaxConns,
+		MinConns: cfg.DBMinConns,
+	})
 	if err != nil {
 		return fmt.Errorf("error connecting to database: %w", err)
 	}
@@ -79,6 +87,8 @@ func run(logger *slog.Logger) error {
 	invitationRepo := repository.NewInvitationRepository(pool)
 	userRepo := repository.NewUserRepository(pool)
 	reminderRepo := repository.NewReminderRepository(pool)
+	refreshTokenRepo := repository.NewRefreshTokenRepository(pool)
+	passwordResetRepo := repository.NewPasswordResetRepository(pool)
 
 	emailProvider := email.NewResendProvider(email.ResendConfig{
 		APIKey:      cfg.ResendAPIKey,
@@ -113,6 +123,28 @@ func run(logger *slog.Logger) error {
 		return fmt.Errorf("error initializing reminder scheduler: %w", err)
 	}
 
+	var retentionRunner *retention.Runner
+	if cfg.RetentionEnabled {
+		retentionRunner, err = retention.NewRunner(
+			retention.Stores{
+				Outbox:        outboxRepo,
+				RefreshTokens: refreshTokenRepo,
+				PasswordReset: passwordResetRepo,
+				Reminders:     reminderRepo,
+			},
+			retention.Config{
+				Interval:    cfg.RetentionInterval,
+				OutboxTTL:   cfg.RetentionOutboxTTL,
+				TokenTTL:    cfg.RetentionTokenTTL,
+				ReminderTTL: cfg.RetentionReminderTTL,
+				Logger:      logger,
+			},
+		)
+		if err != nil {
+			return fmt.Errorf("error initializing retention runner: %w", err)
+		}
+	}
+
 	mux := jobhandlers.Register(jobhandlers.Dependencies{
 		EmailProcessor:        emailService,
 		NotificationProcessor: notificationService,
@@ -122,8 +154,9 @@ func run(logger *slog.Logger) error {
 	})
 
 	srv, err := jobs.NewServer(redisClient, jobs.ServerConfig{
-		Concurrency: cfg.WorkerConcurrency,
-		Logger:      logger,
+		Concurrency:     cfg.WorkerConcurrency,
+		ShutdownTimeout: cfg.WorkerShutdownTimeout,
+		Logger:          logger,
 	})
 	if err != nil {
 		return fmt.Errorf("error initializing asynq server: %w", err)
@@ -132,15 +165,19 @@ func run(logger *slog.Logger) error {
 	logger.Info("starting TeamFlow worker",
 		"app_env", cfg.AppEnv,
 		"concurrency", cfg.WorkerConcurrency,
+		"shutdown_timeout", cfg.WorkerShutdownTimeout.String(),
+		"retention_enabled", cfg.RetentionEnabled,
 		"redis_addr", cfg.RedisAddr,
 		"redis_db", cfg.RedisDB,
+		"db_max_conns", cfg.DBMaxConns,
+		"db_min_conns", cfg.DBMinConns,
 	)
 
 	workerCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
 	var wg sync.WaitGroup
-	errCh := make(chan error, 3)
+	errCh := make(chan error, 4)
 
 	wg.Add(1)
 	go func() {
@@ -160,6 +197,17 @@ func run(logger *slog.Logger) error {
 		}
 	}()
 
+	if retentionRunner != nil {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if err := retentionRunner.Run(workerCtx); err != nil {
+				errCh <- err
+				cancel()
+			}
+		}()
+	}
+
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
@@ -177,5 +225,6 @@ func run(logger *slog.Logger) error {
 			return runErr
 		}
 	}
+	_ = bootLogger
 	return nil
 }
