@@ -19,6 +19,9 @@ func RequestLogger(logger *slog.Logger, metrics *observability.Registry) func(ht
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			start := time.Now()
+			remoteAddr := r.RemoteAddr
+			xForwardedFor := r.Header.Values("X-Forwarded-For")
+			xRealIP := r.Header.Values("X-Real-IP")
 			ww := chiMiddleware.NewWrapResponseWriter(w, r.ProtoMajor)
 
 			next.ServeHTTP(ww, r)
@@ -41,6 +44,7 @@ func RequestLogger(logger *slog.Logger, metrics *observability.Registry) func(ht
 				metrics.ObserveHTTPRequest(r.Method, routePattern, status, duration.Seconds())
 			}
 
+			reqID := chiMiddleware.GetReqID(r.Context())
 			attrs := []any{
 				"method", r.Method,
 				"route", routePattern,
@@ -49,7 +53,7 @@ func RequestLogger(logger *slog.Logger, metrics *observability.Registry) func(ht
 				"bytes", ww.BytesWritten(),
 				"duration_ms", duration.Milliseconds(),
 			}
-			if reqID := chiMiddleware.GetReqID(r.Context()); reqID != "" {
+			if reqID != "" {
 				attrs = append(attrs, "request_id", reqID)
 			}
 
@@ -60,6 +64,20 @@ func RequestLogger(logger *slog.Logger, metrics *observability.Registry) func(ht
 				logger.Debug("http probe completed", attrs...)
 			default:
 				logger.Info("http request completed", attrs...)
+			}
+
+			if logger.Enabled(r.Context(), slog.LevelDebug) {
+				proxyAttrs := []any{
+					"method", r.Method,
+					"path", r.URL.Path,
+					"remote_addr", remoteAddr,
+					"x_forwarded_for", xForwardedFor,
+					"x_real_ip", xRealIP,
+				}
+				if reqID != "" {
+					proxyAttrs = append(proxyAttrs, "request_id", reqID)
+				}
+				logger.Debug("http request proxy headers", proxyAttrs...)
 			}
 		})
 	}
